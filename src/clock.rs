@@ -7,6 +7,10 @@ pub struct Date {
 
 impl Date {
     pub fn new(year: u16, month: u8, day: u8) -> Option<Self> {
+        if year == 0 {
+            return None;
+        }
+
         if month == 0 || month > 12 {
             return None;
         }
@@ -18,7 +22,7 @@ impl Date {
         Some(Self { year, month, day })
     }
 
-    pub fn add_days(self, days: i32) -> Option<Self> {
+    pub(crate) fn add_days(self, days: i32) -> Option<Self> {
         let mut date = self;
 
         if days >= 0 {
@@ -187,6 +191,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_datetime_values() {
+        assert_eq!(DateTime::new(0, 1, 1, 0, 0, 0), None);
         assert_eq!(DateTime::new(2026, 2, 29, 0, 0, 0), None);
         assert_eq!(
             DateTime::new(2024, 2, 29, 0, 0, 0),
