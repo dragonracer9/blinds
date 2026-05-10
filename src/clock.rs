@@ -389,6 +389,16 @@ mod tests {
     }
 
     #[test]
+    fn daily_alarm_guard_survives_forward_time_correction_same_local_day() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let original = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+        let corrected = DateTime::new(2026, 5, 10, 20, 0, 0).unwrap();
+
+        assert_eq!(alarm.check(original), Some(AlarmDecision::Fire));
+        assert_eq!(alarm.check(corrected), Some(AlarmDecision::Idle));
+    }
+
+    #[test]
     fn next_alarm_utc_returns_today_when_before_local_alarm() {
         let utc_now = DateTime::new(2026, 5, 10, 4, 30, 0).unwrap();
 
