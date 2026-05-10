@@ -1,8 +1,6 @@
 use crate::clock::{Clock, DateTime as AppDateTime};
 use embassy_rp::peripherals::RTC;
-use embassy_rp::rtc::{
-    DateTime as EmbassyDateTime, DateTimeFilter, DayOfWeek, Rtc, RtcError,
-};
+use embassy_rp::rtc::{DateTime as EmbassyDateTime, DateTimeFilter, DayOfWeek, Rtc, RtcError};
 
 pub struct RtcClock<'d> {
     rtc: Rtc<'d, RTC>,
