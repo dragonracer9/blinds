@@ -226,9 +226,55 @@ impl DailyAlarm {
     }
 }
 
+pub trait Clock {
+    fn now_utc(&self) -> Option<DateTime>;
+    fn set_utc(&mut self, utc: DateTime);
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct FakeClock {
+    now: Option<DateTime>,
+}
+
+#[cfg(test)]
+impl FakeClock {
+    fn new() -> Self {
+        Self { now: None }
+    }
+}
+
+#[cfg(test)]
+impl Clock for FakeClock {
+    fn now_utc(&self) -> Option<DateTime> {
+        self.now
+    }
+
+    fn set_utc(&mut self, utc: DateTime) {
+        self.now = Some(utc);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fake_clock_returns_no_time_before_initialization() {
+        let clock = FakeClock::new();
+
+        assert_eq!(clock.now_utc(), None);
+    }
+
+    #[test]
+    fn fake_clock_can_be_set_and_read_back() {
+        let mut clock = FakeClock::new();
+        let utc = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+
+        clock.set_utc(utc);
+
+        assert_eq!(clock.now_utc(), Some(utc));
+    }
 
     #[test]
     fn converts_utc_to_fixed_offset_without_date_change() {
