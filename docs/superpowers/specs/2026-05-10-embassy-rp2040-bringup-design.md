@@ -55,7 +55,7 @@ Use crate features that support RP2040 and defmt logging.
 
 ### Firmware Entrypoint
 
-Convert `src/main.rs` to:
+Convert the embedded build of `src/main.rs` to:
 
 - `#![no_std]`
 - `#![no_main]`
@@ -63,6 +63,8 @@ Convert `src/main.rs` to:
 - RP2040 peripheral initialization
 - defmt boot log
 - async loop that logs or waits once per second
+
+The host build may keep a minimal `#[cfg(not(target_arch = "arm"))] fn main() {}` stub so `cargo test --target x86_64-unknown-linux-gnu` continues to compile the binary target while the embedded build remains `no_std`/`no_main`.
 
 ### Clock Library
 
