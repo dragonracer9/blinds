@@ -31,9 +31,11 @@ Wi-Fi, CYW43439 LED control, RTC peripheral integration, RTC alarm interrupts, N
 Add `.cargo/config.toml` with:
 
 - `probe-rs run --chip RP2040` as the runner
-- embedded-friendly rustflags needed by the selected Embassy/RP2040 stack
+- embedded-friendly rustflags needed by the selected Embassy/RP2040 stack, including Embassy RP's `link-rp.x` so `.boot2` is placed at the start of flash
 
 Do not set a default Cargo build target. Plain `cargo test` must remain a host test command; embedded builds use explicit `--target thumbv6m-none-eabi`.
+
+Use the working probe-rs flags discovered during bring-up: SWD protocol, 1000 kHz speed, and RTT memory scanning.
 
 ### Memory Layout
 

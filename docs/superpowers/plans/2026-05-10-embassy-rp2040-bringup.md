@@ -63,9 +63,10 @@ Create `.cargo/config.toml`:
 
 ```toml
 [target.thumbv6m-none-eabi]
-runner = "probe-rs run --chip RP2040"
+runner = "probe-rs run --chip RP2040 --protocol swd --speed 1000 --rtt-scan-memory"
 rustflags = [
   "-C", "link-arg=-Tlink.x",
+  "-C", "link-arg=-Tlink-rp.x",
   "-C", "link-arg=-Tdefmt.x",
 ]
 
