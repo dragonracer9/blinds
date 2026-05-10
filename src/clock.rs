@@ -145,6 +145,33 @@ impl DateTime {
             },
         })
     }
+
+    pub fn from_fixed_offset(local: Self, offset_minutes: i16) -> Option<Self> {
+        local.to_fixed_offset(-offset_minutes)
+    }
+}
+
+pub fn next_alarm_utc(
+    utc_now: DateTime,
+    alarm_hour: u8,
+    alarm_minute: u8,
+    utc_offset_minutes: i16,
+) -> Option<DateTime> {
+    let alarm_time = Time::new(alarm_hour, alarm_minute, 0)?;
+    let local_now = utc_now.to_fixed_offset(utc_offset_minutes)?;
+
+    let alarm_date = if local_now.time < alarm_time {
+        local_now.date
+    } else {
+        local_now.date.add_days(1)?
+    };
+
+    let local_alarm = DateTime {
+        date: alarm_date,
+        time: alarm_time,
+    };
+
+    DateTime::from_fixed_offset(local_alarm, utc_offset_minutes)
 }
 
 fn days_in_month(year: u16, month: u8) -> u8 {
@@ -313,5 +340,50 @@ mod tests {
 
         assert_eq!(alarm.check(original), Some(AlarmDecision::Fire));
         assert_eq!(alarm.check(corrected), Some(AlarmDecision::Idle));
+    }
+
+    #[test]
+    fn next_alarm_utc_returns_today_when_before_local_alarm() {
+        let utc_now = DateTime::new(2026, 5, 10, 4, 30, 0).unwrap();
+
+        let next = next_alarm_utc(utc_now, 6, 0, 60).unwrap();
+
+        assert_eq!(next, DateTime::new(2026, 5, 10, 5, 0, 0).unwrap());
+    }
+
+    #[test]
+    fn next_alarm_utc_returns_tomorrow_when_at_local_alarm() {
+        let utc_now = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+
+        let next = next_alarm_utc(utc_now, 6, 0, 60).unwrap();
+
+        assert_eq!(next, DateTime::new(2026, 5, 11, 5, 0, 0).unwrap());
+    }
+
+    #[test]
+    fn next_alarm_utc_returns_tomorrow_when_after_local_alarm() {
+        let utc_now = DateTime::new(2026, 5, 10, 5, 1, 0).unwrap();
+
+        let next = next_alarm_utc(utc_now, 6, 0, 60).unwrap();
+
+        assert_eq!(next, DateTime::new(2026, 5, 11, 5, 0, 0).unwrap());
+    }
+
+    #[test]
+    fn next_alarm_utc_handles_positive_offset_across_utc_midnight() {
+        let utc_now = DateTime::new(2026, 5, 10, 22, 30, 0).unwrap();
+
+        let next = next_alarm_utc(utc_now, 0, 30, 120).unwrap();
+
+        assert_eq!(next, DateTime::new(2026, 5, 11, 22, 30, 0).unwrap());
+    }
+
+    #[test]
+    fn next_alarm_utc_handles_negative_offset_across_utc_midnight() {
+        let utc_now = DateTime::new(2026, 5, 10, 1, 0, 0).unwrap();
+
+        let next = next_alarm_utc(utc_now, 23, 30, -120).unwrap();
+
+        assert_eq!(next, DateTime::new(2026, 5, 10, 1, 30, 0).unwrap());
     }
 }
