@@ -161,6 +161,44 @@ fn is_leap_year(year: u16) -> bool {
     year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlarmDecision {
+    Idle,
+    Fire,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DailyAlarm {
+    alarm_time: Time,
+    utc_offset_minutes: i16,
+    last_fired_local_day: Option<Date>,
+}
+
+impl DailyAlarm {
+    pub fn new(hour: u8, minute: u8, utc_offset_minutes: i16) -> Option<Self> {
+        Some(Self {
+            alarm_time: Time::new(hour, minute, 0)?,
+            utc_offset_minutes,
+            last_fired_local_day: None,
+        })
+    }
+
+    pub fn check(&mut self, utc_now: DateTime) -> Option<AlarmDecision> {
+        let local_now = utc_now.to_fixed_offset(self.utc_offset_minutes)?;
+
+        if local_now.time < self.alarm_time {
+            return Some(AlarmDecision::Idle);
+        }
+
+        if self.last_fired_local_day == Some(local_now.date) {
+            return Some(AlarmDecision::Idle);
+        }
+
+        self.last_fired_local_day = Some(local_now.date);
+        Some(AlarmDecision::Fire)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +259,59 @@ mod tests {
             })
         );
         assert_eq!(DateTime::new(2026, 1, 1, 24, 0, 0), None);
+    }
+
+    #[test]
+    fn daily_alarm_does_not_fire_before_target_time() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let utc = DateTime::new(2026, 5, 10, 4, 59, 59).unwrap();
+
+        assert_eq!(alarm.check(utc), Some(AlarmDecision::Idle));
+    }
+
+    #[test]
+    fn daily_alarm_fires_at_exact_target_time() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let utc = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+
+        assert_eq!(alarm.check(utc), Some(AlarmDecision::Fire));
+    }
+
+    #[test]
+    fn daily_alarm_fires_after_target_time_if_handler_runs_late() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let utc = DateTime::new(2026, 5, 10, 5, 12, 0).unwrap();
+
+        assert_eq!(alarm.check(utc), Some(AlarmDecision::Fire));
+    }
+
+    #[test]
+    fn daily_alarm_does_not_fire_twice_on_same_local_day() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let first = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+        let second = DateTime::new(2026, 5, 10, 5, 30, 0).unwrap();
+
+        assert_eq!(alarm.check(first), Some(AlarmDecision::Fire));
+        assert_eq!(alarm.check(second), Some(AlarmDecision::Idle));
+    }
+
+    #[test]
+    fn daily_alarm_fires_again_on_next_local_day() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let first_day = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+        let next_day = DateTime::new(2026, 5, 11, 5, 0, 0).unwrap();
+
+        assert_eq!(alarm.check(first_day), Some(AlarmDecision::Fire));
+        assert_eq!(alarm.check(next_day), Some(AlarmDecision::Fire));
+    }
+
+    #[test]
+    fn daily_alarm_guard_survives_backward_time_correction_same_local_day() {
+        let mut alarm = DailyAlarm::new(6, 0, 60).unwrap();
+        let original = DateTime::new(2026, 5, 10, 5, 10, 0).unwrap();
+        let corrected = DateTime::new(2026, 5, 10, 5, 0, 1).unwrap();
+
+        assert_eq!(alarm.check(original), Some(AlarmDecision::Fire));
+        assert_eq!(alarm.check(corrected), Some(AlarmDecision::Idle));
     }
 }
