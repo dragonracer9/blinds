@@ -13,7 +13,7 @@
 ## File Structure
 
 - Modify `Cargo.toml`: add embedded dependencies and profiles.
-- Create `.cargo/config.toml`: target/runner/rustflags for RP2040.
+- Create `.cargo/config.toml`: runner/rustflags for explicit RP2040 builds.
 - Create `memory.x`: RP2040 flash/RAM memory map.
 - Modify `src/lib.rs`: make the library `no_std` outside tests.
 - Modify `src/main.rs`: replace host placeholder with Embassy firmware entrypoint.
@@ -57,14 +57,11 @@ lto = true
 opt-level = "z"
 ```
 
-- [ ] **Step 2: Add Cargo target and runner config**
+- [ ] **Step 2: Add Cargo runner config**
 
 Create `.cargo/config.toml`:
 
 ```toml
-[build]
-target = "thumbv6m-none-eabi"
-
 [target.thumbv6m-none-eabi]
 runner = "probe-rs run --chip RP2040"
 rustflags = [
@@ -128,7 +125,7 @@ pub mod clock;
 Run:
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu
+cargo test
 ```
 
 Expected: PASS, 19 clock tests.
@@ -208,7 +205,7 @@ Expected: PASS and produce `target/thumbv6m-none-eabi/debug/blinds`.
 Run:
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu
+cargo test
 ```
 
 Expected: PASS, 19 clock tests.
@@ -281,7 +278,7 @@ Expected: PASS.
 - [ ] **Step 2: Run host tests**
 
 ```bash
-cargo test --target x86_64-unknown-linux-gnu
+cargo test
 ```
 
 Expected: PASS, 19 clock tests.
@@ -297,7 +294,7 @@ Expected: PASS.
 - [ ] **Step 4: Run clippy for host tests**
 
 ```bash
-cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings
 ```
 
 Expected: PASS.

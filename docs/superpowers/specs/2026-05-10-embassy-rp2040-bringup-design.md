@@ -30,9 +30,10 @@ Wi-Fi, CYW43439 LED control, RTC peripheral integration, RTC alarm interrupts, N
 
 Add `.cargo/config.toml` with:
 
-- default build target `thumbv6m-none-eabi`
 - `probe-rs run --chip RP2040` as the runner
 - embedded-friendly rustflags needed by the selected Embassy/RP2040 stack
+
+Do not set a default Cargo build target. Plain `cargo test` must remain a host test command; embedded builds use explicit `--target thumbv6m-none-eabi`.
 
 ### Memory Layout
 
@@ -89,7 +90,7 @@ Panics use `panic-probe` and report through probe-rs/defmt where supported.
 
 If flashing fails because the probe or board is unavailable, the build step is still useful and the failure should be reported as a hardware connection issue.
 
-If the default embedded target causes host tests to try to build as embedded, adjust Cargo configuration so `cargo test` remains a host command and embedded build uses an explicit target or documented alias.
+Cargo configuration must keep `cargo test` as a host command and use an explicit target for embedded build and run commands.
 
 ## Testing
 
