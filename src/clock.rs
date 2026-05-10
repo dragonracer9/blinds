@@ -82,6 +82,9 @@ impl Date {
         }
 
         let previous_year = self.year.checked_sub(1)?;
+        if previous_year == 0 {
+            return None;
+        }
 
         Some(Self {
             year: previous_year,
@@ -91,7 +94,7 @@ impl Date {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Time {
     pub hour: u8,
     pub minute: u8,
@@ -187,6 +190,15 @@ mod tests {
         let local = utc.to_fixed_offset(-60).unwrap();
 
         assert_eq!(local, DateTime::new(2026, 5, 9, 23, 30, 0).unwrap());
+    }
+
+    #[test]
+    fn rejects_fixed_offset_before_minimum_supported_date() {
+        let utc = DateTime::new(1, 1, 1, 0, 30, 0).unwrap();
+
+        let local = utc.to_fixed_offset(-60);
+
+        assert_eq!(local, None);
     }
 
     #[test]
