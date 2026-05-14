@@ -6,6 +6,8 @@ use blinds::alarm::handle_alarm_event;
 #[cfg(target_arch = "arm")]
 use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime, next_alarm_utc};
 #[cfg(target_arch = "arm")]
+use blinds::config::CONFIG;
+#[cfg(target_arch = "arm")]
 use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
 use blinds::rtc_clock::RtcClock;
@@ -21,20 +23,16 @@ use embassy_time::{Duration, with_timeout};
 use panic_probe as _;
 
 #[cfg(target_arch = "arm")]
-const STATUS_LOG_INTERVAL_SECS: u64 = if cfg!(debug_assertions) { 1 } else { 30 };
-#[cfg(target_arch = "arm")]
-const ALARM_HOUR: u8 = 6;
-#[cfg(target_arch = "arm")]
-const ALARM_MINUTE: u8 = 0;
-#[cfg(target_arch = "arm")]
-const UTC_OFFSET_MINUTES: i16 = 0;
-
-#[cfg(target_arch = "arm")]
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let peripherals = embassy_rp::init(Default::default());
     let mut rtc = RtcClock::new(peripherals.RTC);
-    let mut alarm = DailyAlarm::new(ALARM_HOUR, ALARM_MINUTE, UTC_OFFSET_MINUTES).unwrap();
+    let mut alarm = DailyAlarm::new(
+        CONFIG.alarm.hour,
+        CONFIG.alarm.minute,
+        CONFIG.alarm.utc_offset_minutes,
+    )
+    .unwrap();
 
     info!("blinds firmware boot");
 
@@ -52,9 +50,12 @@ async fn main(_spawner: Spawner) {
             );
 
             if let Some(now) = rtc.now_utc() {
-                if let Some(next_alarm) =
-                    next_alarm_utc(now, ALARM_HOUR, ALARM_MINUTE, UTC_OFFSET_MINUTES)
-                {
+                if let Some(next_alarm) = next_alarm_utc(
+                    now,
+                    CONFIG.alarm.hour,
+                    CONFIG.alarm.minute,
+                    CONFIG.alarm.utc_offset_minutes,
+                ) {
                     match rtc.schedule_alarm_utc(next_alarm) {
                         Ok(()) => info!(
                             "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
@@ -81,7 +82,7 @@ async fn main(_spawner: Spawner) {
 
     loop {
         if with_timeout(
-            Duration::from_secs(STATUS_LOG_INTERVAL_SECS),
+            Duration::from_secs(CONFIG.rtc.status_log_interval_secs()),
             rtc_alarm::wait(),
         )
         .await
@@ -112,9 +113,9 @@ async fn main(_spawner: Spawner) {
             match handle_alarm_event(
                 &mut alarm,
                 now,
-                ALARM_HOUR,
-                ALARM_MINUTE,
-                UTC_OFFSET_MINUTES,
+                CONFIG.alarm.hour,
+                CONFIG.alarm.minute,
+                CONFIG.alarm.utc_offset_minutes,
             ) {
                 Some(event) => {
                     if event.decision == AlarmDecision::Fire {
