@@ -2,7 +2,11 @@
 #![cfg_attr(target_arch = "arm", no_main)]
 
 #[cfg(target_arch = "arm")]
-use blinds::clock::{Clock, DateTime, next_alarm_utc};
+use blinds::alarm::handle_alarm_event;
+#[cfg(target_arch = "arm")]
+use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime, next_alarm_utc};
+#[cfg(target_arch = "arm")]
+use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
 use blinds::rtc_clock::RtcClock;
 #[cfg(target_arch = "arm")]
@@ -12,7 +16,7 @@ use defmt_rtt as _;
 #[cfg(target_arch = "arm")]
 use embassy_executor::Spawner;
 #[cfg(target_arch = "arm")]
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, with_timeout};
 #[cfg(target_arch = "arm")]
 use panic_probe as _;
 
@@ -30,6 +34,7 @@ const UTC_OFFSET_MINUTES: i16 = 0;
 async fn main(_spawner: Spawner) {
     let peripherals = embassy_rp::init(Default::default());
     let mut rtc = RtcClock::new(peripherals.RTC);
+    let mut alarm = DailyAlarm::new(ALARM_HOUR, ALARM_MINUTE, UTC_OFFSET_MINUTES).unwrap();
 
     info!("blinds firmware boot");
 
@@ -72,22 +77,79 @@ async fn main(_spawner: Spawner) {
         Err(_) => error!("rtc seed failed"),
     }
 
+    rtc_alarm::enable();
+
     loop {
+        if with_timeout(
+            Duration::from_secs(STATUS_LOG_INTERVAL_SECS),
+            rtc_alarm::wait(),
+        )
+        .await
+        .is_err()
+        {
+            if let Some(now) = rtc.now_utc() {
+                info!(
+                    "rtc now utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                    now.date.year,
+                    now.date.month,
+                    now.date.day,
+                    now.time.hour,
+                    now.time.minute,
+                    now.time.second
+                );
+            } else {
+                error!("rtc now unavailable");
+            }
+
+            continue;
+        }
+
+        info!("rtc alarm irq");
+
+        rtc.clear_interrupt();
+
         if let Some(now) = rtc.now_utc() {
-            info!(
-                "rtc now utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                now.date.year,
-                now.date.month,
-                now.date.day,
-                now.time.hour,
-                now.time.minute,
-                now.time.second
-            );
+            match handle_alarm_event(
+                &mut alarm,
+                now,
+                ALARM_HOUR,
+                ALARM_MINUTE,
+                UTC_OFFSET_MINUTES,
+            ) {
+                Some(event) => {
+                    if event.decision == AlarmDecision::Fire {
+                        info!(
+                            "alarm fired utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                            now.date.year,
+                            now.date.month,
+                            now.date.day,
+                            now.time.hour,
+                            now.time.minute,
+                            now.time.second
+                        );
+                    }
+
+                    match rtc.schedule_alarm_utc(event.next_alarm_utc) {
+                        Ok(()) => {
+                            info!(
+                                "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                event.next_alarm_utc.date.year,
+                                event.next_alarm_utc.date.month,
+                                event.next_alarm_utc.date.day,
+                                event.next_alarm_utc.time.hour,
+                                event.next_alarm_utc.time.minute,
+                                event.next_alarm_utc.time.second
+                            );
+                            rtc_alarm::enable();
+                        }
+                        Err(_) => error!("rtc alarm schedule failed"),
+                    }
+                }
+                None => error!("alarm event handling failed"),
+            }
         } else {
             error!("rtc now unavailable");
         }
-
-        Timer::after(Duration::from_secs(STATUS_LOG_INTERVAL_SECS)).await;
     }
 }
 

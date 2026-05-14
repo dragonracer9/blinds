@@ -30,6 +30,10 @@ impl<'d> RtcClock<'d> {
         Ok(())
     }
 
+    pub fn clear_interrupt(&mut self) {
+        self.rtc.clear_interrupt();
+    }
+
     pub fn is_running(&self) -> bool {
         self.rtc.is_running()
     }

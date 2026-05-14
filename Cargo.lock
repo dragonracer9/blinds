@@ -99,6 +99,7 @@ dependencies = [
  "defmt-rtt",
  "embassy-executor",
  "embassy-rp",
+ "embassy-sync 0.6.2",
  "embassy-time",
  "panic-probe",
 ]

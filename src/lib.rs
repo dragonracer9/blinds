@@ -1,6 +1,10 @@
 #![cfg_attr(not(test), no_std)]
 
+pub mod alarm;
 pub mod clock;
+
+#[cfg(target_arch = "arm")]
+pub mod rtc_alarm;
 
 #[cfg(target_arch = "arm")]
 pub mod rtc_clock;
