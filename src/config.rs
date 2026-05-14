@@ -1,0 +1,119 @@
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirmwareConfig {
+    pub alarm: AlarmConfig,
+    pub rtc: RtcConfig,
+    pub servo: ServoConfig,
+    pub wifi: WifiConfig,
+    pub ntp: NtpConfig,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AlarmConfig {
+    pub hour: u8,
+    pub minute: u8,
+    pub utc_offset_minutes: i16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RtcConfig {
+    pub debug_status_log_interval_secs: u64,
+    pub release_status_log_interval_secs: u64,
+}
+
+impl RtcConfig {
+    pub const fn status_log_interval_secs(&self) -> u64 {
+        if cfg!(debug_assertions) {
+            self.debug_status_log_interval_secs
+        } else {
+            self.release_status_log_interval_secs
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServoConfig {
+    pub gpio_pin: u8,
+    pub neutral_pulse_us: u16,
+    pub target_pulse_us: u16,
+    pub movement_duration_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WifiConfig {
+    pub credentials_source: CredentialsSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CredentialsSource {
+    NotConfigured,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NtpConfig {
+    pub server: &'static str,
+    pub sync_interval_secs: u64,
+}
+
+pub const CONFIG: FirmwareConfig = FirmwareConfig {
+    alarm: AlarmConfig {
+        hour: 6,
+        minute: 0,
+        utc_offset_minutes: 0,
+    },
+    rtc: RtcConfig {
+        debug_status_log_interval_secs: 1,
+        release_status_log_interval_secs: 30,
+    },
+    servo: ServoConfig {
+        gpio_pin: 16,
+        neutral_pulse_us: 1500,
+        target_pulse_us: 2000,
+        movement_duration_ms: 1000,
+    },
+    wifi: WifiConfig {
+        credentials_source: CredentialsSource::NotConfigured,
+    },
+    ntp: NtpConfig {
+        server: "pool.ntp.org",
+        sync_interval_secs: 30 * 60,
+    },
+};
+
+#[cfg(test)]
+mod tests {
+    use super::{CONFIG, CredentialsSource};
+
+    #[test]
+    fn alarm_config_is_valid() {
+        assert!(CONFIG.alarm.hour < 24);
+        assert!(CONFIG.alarm.minute < 60);
+    }
+
+    #[test]
+    fn rtc_status_intervals_are_nonzero() {
+        assert!(CONFIG.rtc.debug_status_log_interval_secs > 0);
+        assert!(CONFIG.rtc.release_status_log_interval_secs > 0);
+        assert!(CONFIG.rtc.status_log_interval_secs() > 0);
+    }
+
+    #[test]
+    fn servo_config_is_valid() {
+        assert!(CONFIG.servo.neutral_pulse_us > 0);
+        assert!(CONFIG.servo.target_pulse_us > 0);
+        assert!(CONFIG.servo.movement_duration_ms > 0);
+    }
+
+    #[test]
+    fn wifi_credentials_are_explicitly_unconfigured() {
+        assert_eq!(
+            CONFIG.wifi.credentials_source,
+            CredentialsSource::NotConfigured
+        );
+    }
+
+    #[test]
+    fn ntp_config_is_valid() {
+        assert!(!CONFIG.ntp.server.is_empty());
+        assert!(CONFIG.ntp.sync_interval_secs > 0);
+    }
+}

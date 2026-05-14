@@ -2,6 +2,7 @@
 
 pub mod alarm;
 pub mod clock;
+pub mod config;
 
 #[cfg(target_arch = "arm")]
 pub mod rtc_alarm;
