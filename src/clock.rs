@@ -147,7 +147,7 @@ impl DateTime {
     }
 
     pub fn from_fixed_offset(local: Self, offset_minutes: i16) -> Option<Self> {
-        local.to_fixed_offset(-offset_minutes)
+        local.to_fixed_offset(offset_minutes.checked_neg()?)
     }
 }
 
@@ -203,10 +203,19 @@ pub struct DailyAlarm {
 
 impl DailyAlarm {
     pub fn new(hour: u8, minute: u8, utc_offset_minutes: i16) -> Option<Self> {
+        Self::new_with_last_fired(hour, minute, utc_offset_minutes, None)
+    }
+
+    pub fn new_with_last_fired(
+        hour: u8,
+        minute: u8,
+        utc_offset_minutes: i16,
+        last_fired_local_day: Option<Date>,
+    ) -> Option<Self> {
         Some(Self {
             alarm_time: Time::new(hour, minute, 0)?,
             utc_offset_minutes,
-            last_fired_local_day: None,
+            last_fired_local_day,
         })
     }
 
@@ -313,6 +322,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_minimum_offset_negation() {
+        let local = DateTime::new(2026, 5, 10, 6, 0, 0).unwrap();
+
+        let utc = DateTime::from_fixed_offset(local, i16::MIN);
+
+        assert_eq!(utc, None);
+    }
+
+    #[test]
     fn rejects_invalid_datetime_values() {
         assert_eq!(DateTime::new(0, 1, 1, 0, 0, 0), None);
         assert_eq!(DateTime::new(2026, 2, 29, 0, 0, 0), None);
@@ -366,6 +384,17 @@ mod tests {
 
         assert_eq!(alarm.check(first), Some(AlarmDecision::Fire));
         assert_eq!(alarm.check(second), Some(AlarmDecision::Idle));
+    }
+
+    #[test]
+    fn daily_alarm_can_seed_last_fired_day() {
+        let last_fired = Date::new(2026, 5, 10).unwrap();
+        let mut alarm = DailyAlarm::new_with_last_fired(6, 0, 60, Some(last_fired)).unwrap();
+        let same_day = DateTime::new(2026, 5, 10, 5, 30, 0).unwrap();
+        let next_day = DateTime::new(2026, 5, 11, 5, 0, 0).unwrap();
+
+        assert_eq!(alarm.check(same_day), Some(AlarmDecision::Idle));
+        assert_eq!(alarm.check(next_day), Some(AlarmDecision::Fire));
     }
 
     #[test]

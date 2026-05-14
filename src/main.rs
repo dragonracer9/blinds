@@ -34,37 +34,42 @@ async fn main(_spawner: Spawner) {
     info!("blinds firmware boot");
 
     let seed = DateTime::new(2026, 5, 10, 5, 59, 50).unwrap();
-    rtc.set_utc(seed);
-    info!(
-        "rtc seeded utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-        seed.date.year,
-        seed.date.month,
-        seed.date.day,
-        seed.time.hour,
-        seed.time.minute,
-        seed.time.second
-    );
+    match rtc.try_set_utc(seed) {
+        Ok(()) => {
+            info!(
+                "rtc seeded utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                seed.date.year,
+                seed.date.month,
+                seed.date.day,
+                seed.time.hour,
+                seed.time.minute,
+                seed.time.second
+            );
 
-    if let Some(now) = rtc.now_utc() {
-        if let Some(next_alarm) = next_alarm_utc(now, ALARM_HOUR, ALARM_MINUTE, UTC_OFFSET_MINUTES)
-        {
-            match rtc.schedule_alarm_utc(next_alarm) {
-                Ok(()) => info!(
-                    "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                    next_alarm.date.year,
-                    next_alarm.date.month,
-                    next_alarm.date.day,
-                    next_alarm.time.hour,
-                    next_alarm.time.minute,
-                    next_alarm.time.second
-                ),
-                Err(_) => error!("rtc alarm schedule failed"),
+            if let Some(now) = rtc.now_utc() {
+                if let Some(next_alarm) =
+                    next_alarm_utc(now, ALARM_HOUR, ALARM_MINUTE, UTC_OFFSET_MINUTES)
+                {
+                    match rtc.schedule_alarm_utc(next_alarm) {
+                        Ok(()) => info!(
+                            "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                            next_alarm.date.year,
+                            next_alarm.date.month,
+                            next_alarm.date.day,
+                            next_alarm.time.hour,
+                            next_alarm.time.minute,
+                            next_alarm.time.second
+                        ),
+                        Err(_) => error!("rtc alarm schedule failed"),
+                    }
+                } else {
+                    error!("rtc next alarm calculation failed");
+                }
+            } else {
+                error!("rtc now unavailable after seed");
             }
-        } else {
-            error!("rtc next alarm calculation failed");
         }
-    } else {
-        error!("rtc now unavailable after seed");
+        Err(_) => error!("rtc seed failed"),
     }
 
     loop {
