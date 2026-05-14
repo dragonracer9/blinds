@@ -14,6 +14,9 @@ Completed slices:
 Latest verified commits:
 
 ```text
+069e794 Fix RTC clock validation and alarm state seeding
+9106e4b Add overall project roadmap
+6e67b16 Add RTC IRQ bridge handoff
 e729e52 Format RTC clock wrapper
 e24ad8f Log RTC clock bringup status
 bc9295d Add RP2040 RTC clock wrapper
@@ -34,6 +37,8 @@ cargo test
 cargo build --target thumbv6m-none-eabi
 cargo clippy --all-targets -- -D warnings
 ```
+
+As of commit `069e794`, `cargo test` reports 21 passing tests.
 
 Final review subagent also passed:
 
@@ -72,19 +77,24 @@ runner = "probe-rs run --chip RP2040 --protocol swd --speed 1000 --rtt-scan-memo
 - `src/clock.rs`
   - `Date`, `Time`, `DateTime`
   - `DailyAlarm`
+  - `DailyAlarm::new_with_last_fired(...)` for seeding known/persisted fired state
   - `next_alarm_utc`
   - `Clock` trait
+  - `DateTime::from_fixed_offset(...)` guards against `i16::MIN` offset negation
 
 - `src/rtc_clock.rs`
   - ARM-only hardware wrapper around `embassy_rp::rtc::Rtc`
   - `RtcClock::new`
+  - `RtcClock::try_set_utc`
   - `RtcClock::schedule_alarm_utc`
   - `Clock` impl for `RtcClock`
   - conversion helpers between project and Embassy RTC date/time types
+  - `to_embassy_datetime(...)` validates RP2040 RTC limits, including year `<= 4095`
 
 - `src/main.rs`
   - Embassy firmware entrypoint
   - seeds RTC to `2026-05-10 05:59:50`
+  - uses `RtcClock::try_set_utc(...)` and logs seed failure instead of assuming success
   - computes and schedules next RTC alarm at `06:00`
   - logs current RTC time
   - debug log interval: 1 second
@@ -130,7 +140,7 @@ Potential flow:
 main:
   init rtc
   seed rtc
-  create DailyAlarm(6, 0, offset)
+  create DailyAlarm(6, 0, offset), or DailyAlarm::new_with_last_fired(...) if persisted state exists
   schedule next_alarm_utc
   spawn/log or wait task
 
@@ -151,6 +161,8 @@ Risk:
 
 - The current `RtcClock` owns the `Rtc`, and `Rtc::clear_interrupt()` requires mutable access. The interrupt handler should avoid taking ownership of the RTC wrapper. Prefer ISR only signals; the async task owns and mutates `RtcClock`.
 - Confirm whether the RTC interrupt keeps refiring until cleared. If yes, ISR may repeatedly signal until the task clears it. This is acceptable for bring-up if `Signal` coalesces events, but the task must clear quickly.
+- `Clock::set_utc(...)` remains best-effort because the trait returns `()`. Use `RtcClock::try_set_utc(...)` in firmware paths that need reliable error reporting.
+- `DailyAlarm::new_with_last_fired(...)` seeds in-memory fired state only. There is still no persistence storage.
 
 ## Verification For Next Slice
 
@@ -162,6 +174,8 @@ cargo test
 cargo build --target thumbv6m-none-eabi
 cargo clippy --all-targets -- -D warnings
 ```
+
+Expected host tests: 21 passed.
 
 Required hardware run:
 

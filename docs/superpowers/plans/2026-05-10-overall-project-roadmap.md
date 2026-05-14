@@ -28,6 +28,7 @@ Features:
 - `Date`, `Time`, `DateTime`
 - fixed UTC offset conversion
 - `DailyAlarm`
+- `DailyAlarm::new_with_last_fired(...)`
 - once-per-fixed-offset-local-day guard
 - `next_alarm_utc`
 - `Clock` trait
@@ -38,6 +39,8 @@ Verified:
 ```bash
 cargo test
 ```
+
+Current host test count: 21.
 
 ### Embassy RP2040 Bring-Up
 
@@ -81,6 +84,8 @@ Features:
 - ARM-only wrapper around `embassy_rp::rtc::Rtc`
 - conversion between project and Embassy RTC date/time types
 - `Clock` implementation for hardware RTC
+- fallible `RtcClock::try_set_utc(...)` for firmware paths that need seed/set error reporting
+- RP2040 RTC range validation, including year `<= 4095`
 - scheduling exact RTC alarm filter from computed UTC alarm time
 - seed UTC time for bring-up
 - RTC status logging every 1 second in debug and 30 seconds in release
