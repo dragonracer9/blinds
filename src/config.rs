@@ -81,39 +81,53 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONFIG, CredentialsSource};
+    use super::{CONFIG, CredentialsSource, FirmwareConfig};
+
+    fn config() -> FirmwareConfig {
+        CONFIG
+    }
 
     #[test]
     fn alarm_config_is_valid() {
-        assert!(CONFIG.alarm.hour < 24);
-        assert!(CONFIG.alarm.minute < 60);
+        let config = config();
+
+        assert!(config.alarm.hour < 24);
+        assert!(config.alarm.minute < 60);
     }
 
     #[test]
     fn rtc_status_intervals_are_nonzero() {
-        assert!(CONFIG.rtc.debug_status_log_interval_secs > 0);
-        assert!(CONFIG.rtc.release_status_log_interval_secs > 0);
-        assert!(CONFIG.rtc.status_log_interval_secs() > 0);
+        let config = config();
+
+        assert!(config.rtc.debug_status_log_interval_secs > 0);
+        assert!(config.rtc.release_status_log_interval_secs > 0);
+        assert!(config.rtc.status_log_interval_secs() > 0);
     }
 
     #[test]
     fn servo_config_is_valid() {
-        assert!(CONFIG.servo.neutral_pulse_us > 0);
-        assert!(CONFIG.servo.target_pulse_us > 0);
-        assert!(CONFIG.servo.movement_duration_ms > 0);
+        let config = config();
+
+        assert!(config.servo.neutral_pulse_us > 0);
+        assert!(config.servo.target_pulse_us > 0);
+        assert!(config.servo.movement_duration_ms > 0);
     }
 
     #[test]
     fn wifi_credentials_are_explicitly_unconfigured() {
+        let config = config();
+
         assert_eq!(
-            CONFIG.wifi.credentials_source,
+            config.wifi.credentials_source,
             CredentialsSource::NotConfigured
         );
     }
 
     #[test]
     fn ntp_config_is_valid() {
-        assert!(!CONFIG.ntp.server.is_empty());
-        assert!(CONFIG.ntp.sync_interval_secs > 0);
+        let config = config();
+
+        assert!(!config.ntp.server.is_empty());
+        assert!(config.ntp.sync_interval_secs > 0);
     }
 }
