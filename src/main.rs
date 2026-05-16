@@ -122,8 +122,11 @@ async fn main(spawner: Spawner) {
                 }
             }
             Either::Second(utc) => {
+                rtc_alarm::disable();
+
                 if rtc_alarm::try_take() {
                     process_rtc_alarm_event(&mut rtc, &mut alarm);
+                    rtc_alarm::disable();
                 }
 
                 let Some(next_alarm) = next_alarm_utc(
@@ -133,10 +136,10 @@ async fn main(spawner: Spawner) {
                     CONFIG.alarm.utc_offset_minutes,
                 ) else {
                     error!("rtc next alarm calculation failed");
+                    rtc_alarm::enable();
                     continue;
                 };
 
-                rtc_alarm::disable();
                 rtc.clear_interrupt();
                 rtc_alarm::reset();
 
@@ -154,7 +157,6 @@ async fn main(spawner: Spawner) {
 
                         match rtc.schedule_alarm_utc(next_alarm) {
                             Ok(()) => {
-                                rtc.clear_interrupt();
                                 rtc_alarm::reset();
 
                                 info!(
@@ -224,13 +226,20 @@ fn process_rtc_alarm_event(rtc: &mut RtcClock<'_>, alarm: &mut DailyAlarm) {
                         );
                         rtc_alarm::enable();
                     }
-                    Err(_) => error!("rtc alarm schedule failed"),
+                    Err(_) => {
+                        error!("rtc alarm schedule failed");
+                        rtc_alarm::enable();
+                    }
                 }
             }
-            None => error!("alarm event handling failed"),
+            None => {
+                error!("alarm event handling failed");
+                rtc_alarm::enable();
+            }
         }
     } else {
         error!("rtc now unavailable");
+        rtc_alarm::enable();
     }
 }
 
