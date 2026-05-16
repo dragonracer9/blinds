@@ -12,6 +12,8 @@ use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
 use blinds::rtc_clock::RtcClock;
 #[cfg(target_arch = "arm")]
+use blinds::wifi::{self, WifiPeripherals};
+#[cfg(target_arch = "arm")]
 use defmt::{error, info};
 #[cfg(target_arch = "arm")]
 use defmt_rtt as _;
@@ -24,8 +26,16 @@ use panic_probe as _;
 
 #[cfg(target_arch = "arm")]
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     let peripherals = embassy_rp::init(Default::default());
+    let wifi_peripherals = WifiPeripherals {
+        pio0: peripherals.PIO0,
+        dma_ch0: peripherals.DMA_CH0,
+        pin_23: peripherals.PIN_23,
+        pin_24: peripherals.PIN_24,
+        pin_25: peripherals.PIN_25,
+        pin_29: peripherals.PIN_29,
+    };
     let mut rtc = RtcClock::new(peripherals.RTC);
     let mut alarm = DailyAlarm::new(
         CONFIG.alarm.hour,
@@ -79,6 +89,8 @@ async fn main(_spawner: Spawner) {
     }
 
     rtc_alarm::enable();
+
+    spawner.spawn(wifi::run(spawner, wifi_peripherals)).unwrap();
 
     loop {
         if with_timeout(
