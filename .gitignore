@@ -1,1 +1,3 @@
 /target
+.secrets/*.toml
+!.secrets/*.toml.example
