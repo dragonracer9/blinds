@@ -52,6 +52,8 @@ Keep Wi-Fi setup in `src/wifi.rs`. After DHCP succeeds, `wifi::run` calls the NT
 
 Keep RTC ownership in `main.rs`. `main.rs` receives optional NTP sync events, updates the RTC, recalculates the next daily alarm, schedules it, and re-enables the RTC alarm interrupt.
 
+Treat NTP time correction as an RTC alarm reschedule critical section. Before changing the RTC from NTP, `main.rs` disables the RTC alarm IRQ, clears the RTC peripheral interrupt, and resets any queued async RTC alarm signal. After setting the corrected UTC time and scheduling the next alarm, it clears the peripheral interrupt and resets the async alarm signal again before re-enabling the IRQ. This prevents a stale alarm notification from the pre-sync schedule from being processed after the RTC has been stepped.
+
 ## Communication
 
 Use a one-slot `embassy_sync::signal::Signal<CriticalSectionRawMutex, DateTime>` in a new ARM-only module, for example `src/time_sync.rs`.
@@ -73,6 +75,8 @@ pub async fn wait_ntp_utc() -> DateTime;
 
 Because the signal holds only the latest value, repeated future syncs can overwrite older unprocessed sync events. That is acceptable for this slice.
 
+The existing RTC alarm IRQ signal also remains one-slot. Add small `rtc_alarm` helpers to disable the IRQ and reset the queued alarm signal while `main.rs` is deliberately rescheduling the RTC alarm after NTP sync. Normal RTC alarm handling continues to wait on the alarm signal and route alarm events through the existing daily alarm state machine.
+
 ## NTP Details
 
 SNTP request:
@@ -82,13 +86,19 @@ SNTP request:
   - LI = 0
   - VN = 4
   - Mode = 3 client
+- Bytes 40..48 set to a nonzero client nonce in the transmit timestamp field.
 - Other bytes zero.
+
+The client nonce does not need to be a correct local NTP timestamp before sync. It is used to correlate the one response to the one request. Derive it from a monotonic value available at query time, such as `embassy_time::Instant`, and ensure it is not all zero.
 
 SNTP response validation:
 
 - Packet length must be at least 48 bytes.
-- Mode must be server (`4`) or broadcast (`5`).
+- Leap indicator must not be unsynchronized (`LI = 3`).
+- Mode must be server (`4`). Broadcast mode is rejected because this slice performs a unicast query.
 - Stratum must be nonzero.
+- Originate timestamp bytes 24..32 must exactly match the request nonce sent in bytes 40..48.
+- UDP response endpoint must match the selected server IP address and remote port 123.
 - Transmit timestamp seconds field must be greater than or equal to the Unix epoch offset.
 
 Time conversion:
@@ -98,7 +108,7 @@ Time conversion:
 - Offset is `2_208_988_800` seconds.
 - Fractional timestamp bits are ignored in this slice.
 
-`DateTime` conversion should support dates representable by the existing RTC path. The initial implementation only needs seconds precision.
+`DateTime` conversion should support dates representable by the existing RTC path, currently years 1 through 4095. The initial implementation only needs seconds precision.
 
 ## Configuration
 
@@ -117,7 +127,9 @@ Enable the `dns` feature on `embassy-net`:
 embassy-net = { version = "0.6", features = ["defmt", "dhcpv4", "dns", "medium-ethernet", "tcp", "udp"] }
 ```
 
-Increase `StackResources` if needed after enabling DNS and adding a UDP socket. The current stack uses `StackResources<3>`; DNS adds internal resources behind the feature, and the NTP UDP socket needs one socket slot.
+Increase `StackResources` from `3` to `4` when adding NTP. The intended socket budget is DHCP, DNS, the one-shot NTP UDP socket, and one spare slot for near-term network work.
+
+Use 128 bytes for the NTP UDP receive socket buffer and for the `recv_from` destination slice. The SNTP header is 48 bytes, and the parser only consumes the first received datagram bytes it needs, but receiving into 128 bytes avoids rejecting modestly larger responses with extension fields or a MAC while keeping the async client's retained stack footprint smaller than a 512-byte buffer.
 
 ## Data Flow
 
@@ -131,14 +143,18 @@ Startup:
 6. Wi-Fi logs the DHCP config.
 7. Wi-Fi performs one NTP sync.
 8. On NTP success, Wi-Fi signals UTC to `main.rs`.
-9. `main.rs` receives the NTP UTC event, sets RTC, recalculates the next alarm, schedules it, and re-enables the RTC alarm IRQ.
-10. The RTC alarm loop continues as before.
+9. `main.rs` receives the NTP UTC event.
+10. `main.rs` disables the RTC alarm IRQ, clears the RTC peripheral interrupt, and resets any queued RTC alarm signal.
+11. `main.rs` sets RTC from NTP UTC, recalculates the next alarm, and schedules it.
+12. `main.rs` clears the RTC peripheral interrupt, resets the queued RTC alarm signal again, and re-enables the RTC alarm IRQ.
+13. The RTC alarm loop continues as before, with RTC alarm events still handled through the existing daily alarm state machine.
 
 Failure flow:
 
 - DNS failure, UDP send failure, timeout, invalid packet, or invalid timestamp logs an NTP failure.
 - The Wi-Fi task stays alive.
 - The RTC alarm loop keeps using the current RTC time.
+- If RTC update or alarm rescheduling fails after `main.rs` has disabled the RTC alarm IRQ, it logs the failure and re-enables the IRQ so the existing alarm loop can continue with the previous schedule where possible.
 
 ## Logging
 
@@ -157,15 +173,23 @@ Do not log Wi-Fi credentials.
 
 Host tests:
 
-- `build_request_sets_client_mode_and_version`
+- `build_request_sets_client_mode_version_and_nonce`
+- `build_request_rejects_zero_nonce`
 - `parse_response_rejects_short_packet`
+- `parse_response_rejects_unsynchronized_li`
+- `parse_response_rejects_broadcast_mode`
 - `parse_response_rejects_zero_stratum`
+- `parse_response_rejects_mismatched_originate_timestamp`
 - `parse_response_extracts_unix_epoch`
+- `parse_response_rejects_pre_unix_timestamp`
 - `unix_timestamp_to_datetime_handles_epoch`
 - `unix_timestamp_to_datetime_handles_leap_day`
+- `unix_timestamp_to_datetime_handles_year_2100`
 - `unix_timestamp_to_datetime_rejects_out_of_range`
 
 Embedded checks:
+
+ARM firmware builds require a local `.secrets/wifi.toml` because `build.rs` generates Wi-Fi credential constants for `target_arch = "arm"`. The file must contain double-quoted `ssid` and `password` values and must not be committed.
 
 ```bash
 cargo build --target thumbv6m-none-eabi
@@ -197,10 +221,11 @@ pub enum NtpError {
     Timeout,
     InvalidPacket,
     InvalidTimestamp,
+    UnexpectedServer,
 }
 ```
 
-The ARM client maps Embassy/UDP/DNS errors into this enum. The current slice logs the error and does not retry until a later periodic-sync slice.
+The ARM client maps Embassy/UDP/DNS errors and response endpoint mismatches into this enum. The current slice logs the error and does not retry until a later periodic-sync slice.
 
 ## Later Work
 
