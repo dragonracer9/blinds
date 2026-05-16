@@ -885,6 +885,29 @@ git commit -m "Record Wi-Fi bringup verification"
 
 If no docs are changed, do not create a commit.
 
+## Hardware Verification Result
+
+Verified on hardware with local credentials on 2026-05-16.
+
+Observed RTT key lines:
+
+```text
+blinds firmware boot
+rtc seeded utc=2026-5-10 5:59:50
+rtc next alarm utc=2026-5-10 6:0:0
+wifi init
+wifi joining
+wifi waiting link
+wifi link up
+wifi waiting dhcp
+wifi connected ip="Cidr { address: 192.168.1.77, prefix_len: 24 }" gateway="Some(192.168.1.1)"
+rtc alarm irq
+alarm fired utc=2026-5-10 6:0:0
+rtc next alarm utc=2026-5-11 6:0:0
+```
+
+Result: Wi-Fi initialized, joined the AP, acquired DHCP configuration, and remained alive while the RTC alarm fired and rescheduled.
+
 ## Self-Review
 
 - Spec coverage: Task 1 covers build-time local-file credentials. Task 2 covers dependencies and firmware blobs. Task 3 covers CYW43 setup, runner tasks, DHCP stack, join retry, and logging. Task 4 preserves RTC behavior while spawning Wi-Fi. Task 5 covers host, embedded, hardware, and credential-artifact verification.
