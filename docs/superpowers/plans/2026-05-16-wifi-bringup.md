@@ -120,15 +120,14 @@ fn validate_ssid(ssid: &str) {
 
 fn validate_password(password: &str) {
     let len = password.as_bytes().len();
-    let is_ascii_passphrase = password.is_ascii() && (8..=63).contains(&len);
-    let is_hex_psk = len == 64 && password.as_bytes().iter().all(|byte| byte.is_ascii_hexdigit());
-    if !is_ascii_passphrase && !is_hex_psk {
-        panic!("password must be an 8..=63 byte ASCII WPA passphrase or a 64 character hex PSK");
+    if !password.is_ascii() || !(8..=63).contains(&len) {
+        panic!("password must be an 8..=63 byte ASCII WPA passphrase");
     }
 }
 ```
 
-Credentials are read from an ignored local file instead of environment variables so real passwords are not exposed through shell history, process environments, or Cargo build-script directives. They are still compiled into the ARM firmware image; runtime provisioning would be required to avoid embedding credentials in the binary.
+Credentials are read from an ignored local file instead of environment variables so real passwords are not exposed through shell history, process environments, or Cargo build-script directives. They are still compiled into the ARM firmware image and remain in generated build artifacts under `target/`; runtime provisioning would be required to avoid embedding credentials in the binary.
+Precomputed 64-character hex PSKs are intentionally out of scope for this bring-up slice because `JoinOptions::new(WIFI_PASSWORD.as_bytes())` treats the value as a passphrase.
 
 - [ ] **Step 3: Add ignored credential template**
 
@@ -139,10 +138,19 @@ ssid = "test-network"
 password = "test-password"
 ```
 
-Add `.secrets/wifi.toml` to `.gitignore`:
+Add local TOML secrets to `.gitignore` while allowing committed examples:
 
 ```gitignore
-.secrets/wifi.toml
+.secrets/*.toml
+!.secrets/*.toml.example
+```
+
+Verify the real credential file is ignored and not tracked before every credential-related commit:
+
+```bash
+git check-ignore .secrets/wifi.toml
+! git ls-files --error-unmatch .secrets/wifi.toml
+! git status --short --untracked-files=all -- .secrets/wifi.toml | grep .
 ```
 
 - [ ] **Step 4: Verify host checks do not require credentials**
@@ -160,8 +168,21 @@ Expected: PASS, 27 tests.
 Run:
 
 ```bash
-test ! -e .secrets/wifi.toml
-cargo build --target thumbv6m-none-eabi
+backup=/tmp/blinds-wifi.toml.saved.$$
+if [ -e .secrets/wifi.toml ]; then
+    mv .secrets/wifi.toml "$backup"
+fi
+
+cargo build --target thumbv6m-none-eabi > /tmp/blinds-missing-wifi-credentials.log 2>&1
+status=$?
+cat /tmp/blinds-missing-wifi-credentials.log
+
+if [ -e "$backup" ]; then
+    mv "$backup" .secrets/wifi.toml
+fi
+
+test "$status" -ne 0
+grep -q ".secrets/wifi.toml is required for ARM firmware builds" /tmp/blinds-missing-wifi-credentials.log
 ```
 
 Expected: FAIL with:
@@ -175,7 +196,6 @@ Expected: FAIL with:
 Run:
 
 ```bash
-test ! -e .secrets/wifi.toml
 cp .secrets/wifi.toml.example .secrets/wifi.toml
 cargo build --target thumbv6m-none-eabi
 ```
@@ -235,22 +255,66 @@ If Cargo reports a version-resolution conflict with existing Embassy crates, upd
 
 Create `firmware/cyw43/`.
 
-Download these files from the Embassy `cyw43-firmware` source pinned at commit `796d8e6039ddf92db7bebf40506a8367b057e963`:
+Download these files from the Embassy `cyw43-firmware` source pinned at commit `796d8e6039ddf92db7bebf40506a8367b057e963`.
+
+Do not download from Embassy `main`; `main` is a moving branch. The pinned commit is the source of truth for this vendored copy.
 
 ```bash
+set -euo pipefail
 mkdir -p firmware/cyw43
-curl -L -o firmware/cyw43/43439A0.bin https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/43439A0.bin
-curl -L -o firmware/cyw43/43439A0_clm.bin https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/43439A0_clm.bin
-curl -L -o firmware/cyw43/nvram_rp2040.bin https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/nvram_rp2040.bin
-curl -L -o firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/LICENSE-permissive-binary-license-1.0.txt
+curl -fL -o firmware/cyw43/43439A0.bin https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/43439A0.bin
+curl -fL -o firmware/cyw43/43439A0_clm.bin https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/43439A0_clm.bin
+curl -fL -o firmware/cyw43/nvram_rp2040.bin https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/nvram_rp2040.bin
+curl -fL -o firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt https://raw.githubusercontent.com/embassy-rs/embassy/796d8e6039ddf92db7bebf40506a8367b057e963/cyw43-firmware/LICENSE-permissive-binary-license-1.0.txt
 ```
 
-Generate checksums from the exact downloaded bytes:
+Verify downloads before generating repo-local checksums. Because Embassy does not publish separate SHA-256 sums for these files, first verify the downloaded bytes against the Git blob object IDs recorded at the pinned commit:
 
 ```bash
-cd firmware/cyw43
-sha256sum 43439A0.bin 43439A0_clm.bin nvram_rp2040.bin LICENSE-permissive-binary-license-1.0.txt > SHA256SUMS
-sha256sum -c SHA256SUMS
+set -euo pipefail
+commit=796d8e6039ddf92db7bebf40506a8367b057e963
+repo=/tmp/embassy-cyw43-firmware-verify
+
+if [ ! -d "$repo/.git" ]; then
+    git clone --filter=blob:none https://github.com/embassy-rs/embassy.git "$repo"
+fi
+
+git -C "$repo" fetch --depth=1 origin "$commit"
+git -C "$repo" checkout --detach "$commit"
+
+for file in 43439A0.bin 43439A0_clm.bin nvram_rp2040.bin LICENSE-permissive-binary-license-1.0.txt; do
+    expected=$(git -C "$repo" rev-parse "HEAD:cyw43-firmware/$file")
+    actual=$(git hash-object "firmware/cyw43/$file")
+    test "$actual" = "$expected"
+done
+```
+
+Then perform basic file and license sanity checks:
+
+```bash
+set -euo pipefail
+test -s firmware/cyw43/43439A0.bin
+test -s firmware/cyw43/43439A0_clm.bin
+test -s firmware/cyw43/nvram_rp2040.bin
+test -s firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt
+grep -q "Infineon" firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt
+wc -c firmware/cyw43/43439A0.bin firmware/cyw43/43439A0_clm.bin firmware/cyw43/nvram_rp2040.bin firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt
+```
+
+Review and record redistribution provenance before committing binary blobs:
+
+```bash
+sed -n '1,120p' "$repo/cyw43-firmware/README.md"
+sed -n '1,220p' firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt
+```
+
+Confirm the upstream README states the firmware was obtained from George Robotics CYW43 driver firmware sources and is licensed under the Infineon Permissive Binary License. Stop before committing if the license terms or redistribution permission are unclear.
+
+Then generate checksums from the exact verified bytes:
+
+```bash
+sha256sum firmware/cyw43/43439A0.bin firmware/cyw43/43439A0_clm.bin firmware/cyw43/nvram_rp2040.bin firmware/cyw43/LICENSE-permissive-binary-license-1.0.txt > firmware/cyw43/SHA256SUMS
+sha256sum -c firmware/cyw43/SHA256SUMS
 ```
 
 Expected committed files:
@@ -282,15 +346,17 @@ Source:
 - Commit: 796d8e6039ddf92db7bebf40506a8367b057e963
 - Source directory: `cyw43-firmware/`
 - Retrieved: 2026-05-16
-- Upstream provenance: George Robotics CYW43 driver firmware sources
+- Upstream README provenance: firmware obtained from George Robotics CYW43 driver firmware sources
 
 License:
 
 - Infineon Permissive Binary License, included in this directory.
+- Redistribution/provenance was reviewed against the pinned Embassy README before vendoring.
 
 Integrity:
 
-- SHA-256 checksums are recorded in `SHA256SUMS`.
+- Downloaded bytes were verified against Git blob object IDs from the pinned Embassy commit before vendoring.
+- Repo-local SHA-256 checksums are recorded in `SHA256SUMS`.
 
 These blobs are included in the ARM firmware image with `cyw43::aligned_bytes!`.
 ```
@@ -334,7 +400,26 @@ git commit -m "Add CYW43 dependencies and firmware"
 - Create: `src/wifi.rs`
 - Modify: `src/lib.rs`
 
-- [ ] **Step 1: Add ARM-only Wi-Fi module**
+- [ ] **Step 1: Verify resolved Wi-Fi crate APIs**
+
+After Task 2 fetches dependencies, inspect the exact resolved crate sources and Embassy Pico W example before writing `src/wifi.rs`:
+
+```bash
+rg -n "pub struct PioSpi|impl.*PioSpi|pub fn new" ~/.cargo/registry/src -g 'lib.rs' -g '*.rs'
+rg -n "pub struct Control|async fn address|fn address|join\\(" ~/.cargo/registry/src -g 'lib.rs' -g '*.rs'
+rg -n "wifi_tcp_server|cyw43::new|PioSpi::new|StackResources" ~/.cargo/registry/src -g '*.rs'
+```
+
+Verify these API details against the resolved versions:
+
+- `PioSpi::new(...)` argument order and required DMA/peripheral types.
+- CYW43 control MAC API. Prefer `control.address().await` if that is the resolved API; use `control.get_mac_address().await` only if the fetched crate exposes it.
+- `cyw43::Runner`, `cyw43::SpiBus`, and `embassy_net::Runner` concrete type names used by `#[embassy_executor::task]` functions.
+- `embassy_net::new(...)`, `StackResources`, `wait_link_up`, `wait_config_up`, and `config_v4()` signatures.
+
+Do not commit Task 3 until `cargo build --target thumbv6m-none-eabi` and `cargo clippy --target thumbv6m-none-eabi -- -D warnings` pass with credentials present.
+
+- [ ] **Step 2: Add ARM-only Wi-Fi module**
 
 Create `src/wifi.rs`:
 
@@ -474,7 +559,7 @@ Do not bind `DMA_IRQ_0` in this module. In the existing Embassy RP stack, DMA in
 
 Do not use a fixed `embassy-net` seed. Derive the seed from the CYW43 MAC address or another device-unique source so multiple devices and repeated builds do not share identical network stack randomness. If the resolved `cyw43` version exposes the MAC address through a differently named method, adapt the `control.get_mac_address().await` line to the exact installed API while preserving the `seed_from_mac(...)` behavior.
 
-- [ ] **Step 2: Export Wi-Fi module**
+- [ ] **Step 3: Export Wi-Fi module**
 
 Modify `src/lib.rs`:
 
@@ -495,21 +580,20 @@ pub mod rtc_clock;
 pub mod wifi;
 ```
 
-- [ ] **Step 3: Build with credentials**
+- [ ] **Step 4: Build with credentials**
 
 Run:
 
 ```bash
-test ! -e .secrets/wifi.toml
 cp .secrets/wifi.toml.example .secrets/wifi.toml
 cargo build --target thumbv6m-none-eabi
 ```
 
-Expected: PASS.
+Expected: PASS. Do not copy, publish, or attach `target/` artifacts from this build because they contain the real Wi-Fi credentials in generated Rust, ELF/debug data, and the firmware image.
 
 If this fails due API drift in `cyw43`, `cyw43-pio`, or `embassy-net`, adapt the code to the exact installed crate API while preserving the public `WifiPeripherals` and `run(...)` interface. Verify against the Embassy Pico W Wi-Fi example before changing architecture.
 
-- [ ] **Step 4: Run host checks**
+- [ ] **Step 5: Run host and ARM lint checks**
 
 Run:
 
@@ -517,11 +601,12 @@ Run:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi -- -D warnings
 ```
 
-Expected: all pass, `cargo test` reports 27 tests.
+Expected: all pass, `cargo test` reports 27 tests. The ARM clippy command must run with `.secrets/wifi.toml` present because the ARM build script requires credentials.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 Run:
 
@@ -559,7 +644,7 @@ To:
 async fn main(spawner: Spawner) {
 ```
 
-- [ ] **Step 3: Spawn Wi-Fi task after RTC setup variables are created**
+- [ ] **Step 3: Spawn Wi-Fi task after RTC setup is enabled**
 
 After `let peripherals = embassy_rp::init(Default::default());`, insert Wi-Fi peripheral packaging before moving `peripherals.RTC`:
 
@@ -574,13 +659,15 @@ let wifi_peripherals = WifiPeripherals {
 };
 ```
 
-After `info!("blinds firmware boot");`, spawn the task:
+Do not spawn Wi-Fi immediately after the boot log. Keep the existing RTC seed, first alarm schedule, and `rtc_alarm::enable()` ordering intact. Spawn Wi-Fi only after `rtc_alarm::enable();`:
 
 ```rust
+rtc_alarm::enable();
+
 spawner.spawn(wifi::run(spawner, wifi_peripherals)).unwrap();
 ```
 
-The start of `main` should read:
+The start of `main` should package Wi-Fi peripherals before moving `peripherals.RTC`, but should not spawn Wi-Fi yet:
 
 ```rust
 #[embassy_executor::main]
@@ -603,11 +690,19 @@ async fn main(spawner: Spawner) {
     .unwrap();
 
     info!("blinds firmware boot");
-
-    spawner.spawn(wifi::run(spawner, wifi_peripherals)).unwrap();
 ```
 
-- [ ] **Step 4: Verify host checks**
+The RTC setup block should remain as it is today. After that block, the transition into the main alarm loop should read:
+
+```rust
+    rtc_alarm::enable();
+
+    spawner.spawn(wifi::run(spawner, wifi_peripherals)).unwrap();
+
+    loop {
+```
+
+- [ ] **Step 4: Verify host and ARM lint checks**
 
 Run:
 
@@ -615,17 +710,31 @@ Run:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi -- -D warnings
 ```
 
-Expected: all pass, `cargo test` reports 27 tests.
+Expected: all pass, `cargo test` reports 27 tests. The ARM clippy command must run with `.secrets/wifi.toml` present because the ARM build script requires credentials.
 
 - [ ] **Step 5: Verify ARM build requires credentials**
 
 Run:
 
 ```bash
-test ! -e .secrets/wifi.toml
-cargo build --target thumbv6m-none-eabi
+backup=/tmp/blinds-wifi.toml.saved.$$
+if [ -e .secrets/wifi.toml ]; then
+    mv .secrets/wifi.toml "$backup"
+fi
+
+cargo build --target thumbv6m-none-eabi > /tmp/blinds-missing-wifi-credentials.log 2>&1
+status=$?
+cat /tmp/blinds-missing-wifi-credentials.log
+
+if [ -e "$backup" ]; then
+    mv "$backup" .secrets/wifi.toml
+fi
+
+test "$status" -ne 0
+grep -q ".secrets/wifi.toml is required for ARM firmware builds" /tmp/blinds-missing-wifi-credentials.log
 ```
 
 Expected: FAIL with missing `.secrets/wifi.toml` build-script panic.
@@ -635,7 +744,6 @@ Expected: FAIL with missing `.secrets/wifi.toml` build-script panic.
 Run:
 
 ```bash
-test ! -e .secrets/wifi.toml
 cp .secrets/wifi.toml.example .secrets/wifi.toml
 cargo build --target thumbv6m-none-eabi
 ```
@@ -657,7 +765,7 @@ git commit -m "Spawn Wi-Fi bringup task"
 
 - No planned source changes.
 
-- [ ] **Step 1: Run full host verification**
+- [ ] **Step 1: Run full host and ARM lint verification**
 
 Run:
 
@@ -665,17 +773,31 @@ Run:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi -- -D warnings
 ```
 
-Expected: all pass, `cargo test` reports 27 tests.
+Expected: all pass, `cargo test` reports 27 tests. The ARM clippy command must run with `.secrets/wifi.toml` present because the ARM build script requires credentials.
 
 - [ ] **Step 2: Confirm missing credential failure**
 
 Run:
 
 ```bash
-test ! -e .secrets/wifi.toml
-cargo build --target thumbv6m-none-eabi
+backup=/tmp/blinds-wifi.toml.saved.$$
+if [ -e .secrets/wifi.toml ]; then
+    mv .secrets/wifi.toml "$backup"
+fi
+
+cargo build --target thumbv6m-none-eabi > /tmp/blinds-missing-wifi-credentials.log 2>&1
+status=$?
+cat /tmp/blinds-missing-wifi-credentials.log
+
+if [ -e "$backup" ]; then
+    mv "$backup" .secrets/wifi.toml
+fi
+
+test "$status" -ne 0
+grep -q ".secrets/wifi.toml is required for ARM firmware builds" /tmp/blinds-missing-wifi-credentials.log
 ```
 
 Expected: FAIL with missing `.secrets/wifi.toml` message from `build.rs`.
@@ -697,7 +819,17 @@ cargo build --target thumbv6m-none-eabi
 
 Expected: PASS.
 
-- [ ] **Step 4: Run on hardware**
+- [ ] **Step 4: Hardware safety pre-flight**
+
+Before flashing/running, confirm:
+
+- The connected board is a Raspberry Pi Pico W or Pico WH with CYW43439 Wi-Fi.
+- USB/power is stable for Wi-Fi bring-up current draw.
+- Any blinds, servos, motors, or other actuators are disconnected or in a safe bench state.
+- GPIO 23, 24, 25, and 29 are not connected to external circuitry; they are reserved for the on-board CYW43 interface.
+- `.secrets/wifi.toml` contains the intended local test network credentials, not production credentials.
+
+- [ ] **Step 5: Run on hardware**
 
 Run with `.secrets/wifi.toml` present:
 
@@ -722,11 +854,32 @@ alarm fired utc=2026-5-10 6:0:0
 rtc next alarm utc=2026-5-11 6:0:0
 ```
 
-- [ ] **Step 5: Commit hardware note if docs are updated**
+- [ ] **Step 6: Clean up or quarantine real-credential artifacts**
+
+After hardware verification, treat the flashed firmware and local build artifacts as containing the real Wi-Fi password. Do not publish `target/`, ELF files, UF2/bin images, RTT logs containing local network details, or generated `wifi_credentials.rs`.
+
+If the real-credential build artifacts are no longer needed, run:
+
+```bash
+cargo clean
+```
+
+If build artifacts need to be kept for debugging, keep them local and do not include them in commits, issue attachments, or shared archives.
+
+Optionally remove the real credential file when finished:
+
+```bash
+rm .secrets/wifi.toml
+```
+
+- [ ] **Step 7: Commit hardware note if docs are updated**
 
 If hardware verification output is recorded in docs, commit it:
 
 ```bash
+git check-ignore .secrets/wifi.toml
+! git ls-files --error-unmatch .secrets/wifi.toml
+! git status --short --untracked-files=all -- .secrets/wifi.toml | grep .
 git add docs/superpowers/plans/2026-05-16-wifi-bringup.md
 git commit -m "Record Wi-Fi bringup verification"
 ```
@@ -735,6 +888,6 @@ If no docs are changed, do not create a commit.
 
 ## Self-Review
 
-- Spec coverage: Task 1 covers build-time env credentials. Task 2 covers dependencies and firmware blobs. Task 3 covers CYW43 setup, runner tasks, DHCP stack, join retry, and logging. Task 4 preserves RTC behavior while spawning Wi-Fi. Task 5 covers host, embedded, and hardware verification.
+- Spec coverage: Task 1 covers build-time local-file credentials. Task 2 covers dependencies and firmware blobs. Task 3 covers CYW43 setup, runner tasks, DHCP stack, join retry, and logging. Task 4 preserves RTC behavior while spawning Wi-Fi. Task 5 covers host, embedded, hardware, and credential-artifact verification.
 - Placeholder scan: no TBD/TODO/fill-in steps remain. Real credentials are intentionally supplied at execution time and are never committed.
 - Type consistency: `WifiPeripherals` and `wifi::run` are defined in Task 3 and consumed by Task 4.

@@ -12,7 +12,7 @@ In scope:
 
 - Add CYW43 and Embassy networking dependencies needed for Pico W Wi-Fi.
 - Add CYW43 firmware/blob inclusion.
-- Add build-time Wi-Fi credentials from environment variables.
+- Add build-time Wi-Fi credentials from an ignored local secrets file.
 - Initialize the Pico WH CYW43 bus using RP2040 PIO and DMA.
 - Spawn required CYW43 and embassy-net runner tasks.
 - Join one configured Wi-Fi network in station mode.
@@ -36,21 +36,32 @@ Out of scope:
 
 ## Credentials
 
-Credentials come from build environment variables:
+Credentials come from an ignored local TOML file:
 
-- `WIFI_SSID`
-- `WIFI_PASSWORD`
+- `.secrets/wifi.toml`
 
-Host builds and tests do not require these variables.
+Expected file shape:
 
-ARM firmware builds require both variables. A build script checks `CARGO_CFG_TARGET_ARCH`. When the target arch is `arm`, missing `WIFI_SSID` or `WIFI_PASSWORD` fails the build with a clear message.
+```toml
+ssid = "network"
+password = "password"
+```
 
-The build script emits:
+A committed `.secrets/wifi.toml.example` provides placeholder values. The real `.secrets/wifi.toml` file is ignored by git.
 
-- `BLINDS_WIFI_SSID`
-- `BLINDS_WIFI_PASSWORD`
+Host builds and tests do not require this file.
 
-Firmware code reads those with `env!`, so credentials are compiled into the firmware image. This is acceptable for bring-up and avoids committing secrets.
+ARM firmware builds require `.secrets/wifi.toml`. A build script checks `CARGO_CFG_TARGET_ARCH`. When the target arch is `arm`, a missing file or invalid credentials fail the build with a clear message.
+
+The build script validates:
+
+- SSID is 1..=32 bytes.
+- Password is an 8..=63 byte ASCII WPA passphrase.
+- Credentials do not contain newlines or TOML escapes.
+
+Precomputed 64-character hex PSKs are out of scope for this bring-up slice. The implementation joins with `JoinOptions::new(WIFI_PASSWORD.as_bytes())`, which treats the value as a passphrase.
+
+The build script emits generated Rust constants into `OUT_DIR`, and firmware includes them with `include!(concat!(env!("OUT_DIR"), "/wifi_credentials.rs"))`. Credentials are still compiled into the firmware image and remain in local build artifacts under `target/`. This is acceptable for bring-up and avoids committing secrets or exposing real passwords through shell history, process environments, or Cargo build-script directives. Real-credential artifacts must not be published or attached to issues, and can be removed with `cargo clean` after hardware verification.
 
 ## Dependencies
 
@@ -83,7 +94,7 @@ Add ARM-only `src/wifi.rs`.
 Responsibilities:
 
 - Own Wi-Fi bring-up code and CYW43-specific setup.
-- Define the `bind_interrupts!` block for PIO and DMA interrupts needed by CYW43.
+- Define the `bind_interrupts!` block for the PIO interrupt needed by CYW43.
 - Define `cyw43_task`.
 - Define `net_task`.
 - Expose one async entrypoint for firmware, for example:
@@ -99,10 +110,11 @@ pub async fn run_wifi(spawner: Spawner, peripherals: WifiPeripherals) -> !
 - `PIN_25` CYW43 chip select
 - `PIN_29` CYW43 clock
 - `PIO0`
-- `DMA_CH0`
-- `DMA_CH1`
+- DMA channel peripheral(s) required by the resolved `cyw43-pio` API, initially `DMA_CH0`
 
 The exact type names should follow `embassy_rp::peripherals`.
+
+Do not require a local `DMA_IRQ_0` binding unless the resolved Embassy RP / `cyw43-pio` API requires it. In the planned implementation, DMA interrupt handling remains owned by `embassy-rp`.
 
 `main.rs` remains the owner of board initialization and RTC alarm behavior. It passes the Wi-Fi peripherals into the Wi-Fi task and keeps the RTC alarm loop independent.
 
@@ -117,7 +129,7 @@ Startup:
 5. Wi-Fi task spawns the CYW43 runner.
 6. Wi-Fi task creates an embassy-net stack with DHCPv4.
 7. Wi-Fi task spawns the network runner.
-8. Wi-Fi task attempts station join with `BLINDS_WIFI_SSID` and `BLINDS_WIFI_PASSWORD`.
+8. Wi-Fi task attempts station join with generated `WIFI_SSID` and `WIFI_PASSWORD` constants.
 9. On join failure, it logs the error and waits before retrying.
 10. On join success, it waits for link up and DHCP config.
 11. It logs acquired IPv4 config.
@@ -168,22 +180,22 @@ After successful DHCP:
 
 Host tests:
 
-- Existing host tests must keep passing without `WIFI_SSID` or `WIFI_PASSWORD`.
+- Existing host tests must keep passing without `.secrets/wifi.toml`.
 - Add tests for any new pure helper code, such as credential config wrappers, only if such helpers are introduced.
 
 Embedded build:
 
-- `cargo build --target thumbv6m-none-eabi` without credentials should fail clearly only for ARM firmware if the build includes Wi-Fi.
-- With credentials, embedded build should pass:
+- `cargo build --target thumbv6m-none-eabi` without `.secrets/wifi.toml` should fail clearly only for ARM firmware if the build includes Wi-Fi.
+- With `.secrets/wifi.toml` present, embedded build should pass:
 
 ```bash
-WIFI_SSID='network' WIFI_PASSWORD='password' cargo build --target thumbv6m-none-eabi
+cargo build --target thumbv6m-none-eabi
 ```
 
 Hardware run:
 
 ```bash
-WIFI_SSID='network' WIFI_PASSWORD='password' cargo run --target thumbv6m-none-eabi
+cargo run --target thumbv6m-none-eabi
 ```
 
 Expected RTT key lines:
@@ -207,7 +219,7 @@ rtc next alarm utc=...
 Missing credentials:
 
 - Host tests and host checks continue to work.
-- ARM firmware build fails with a clear build-script panic message naming the missing environment variable.
+- ARM firmware build fails with a clear build-script panic message naming the missing `.secrets/wifi.toml` file or invalid credential field.
 
 Join failure:
 
@@ -237,6 +249,8 @@ cargo clippy --all-targets -- -D warnings
 Embedded build without credentials should produce the intended missing-credential failure for ARM target.
 
 Embedded build and hardware run with credentials must pass.
+
+After any real-credential hardware run, verify the real `.secrets/wifi.toml` remains ignored and untracked. Treat the flashed firmware, generated `wifi_credentials.rs`, ELF/debug output, and any derived firmware images as containing the Wi-Fi password.
 
 ## Later Work
 
