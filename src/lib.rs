@@ -12,4 +12,7 @@ pub mod rtc_alarm;
 pub mod rtc_clock;
 
 #[cfg(target_arch = "arm")]
+pub mod time_sync;
+
+#[cfg(target_arch = "arm")]
 pub mod wifi;
