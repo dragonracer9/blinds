@@ -1,3 +1,5 @@
+use crate::config::CONFIG;
+use crate::{ntp, time_sync};
 use cyw43::{JoinAuth, JoinOptions};
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
 use defmt::{Debug2Format, info, warn};
@@ -112,6 +114,24 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
         );
     } else {
         info!("wifi connected");
+    }
+
+    match ntp::sync_once(stack, CONFIG.ntp.server).await {
+        Ok(utc) => {
+            info!(
+                "ntp synced utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                utc.date.year,
+                utc.date.month,
+                utc.date.day,
+                utc.time.hour,
+                utc.time.minute,
+                utc.time.second
+            );
+            time_sync::signal_ntp_utc(utc);
+        }
+        Err(error) => {
+            warn!("ntp sync failed: {:?}", error);
+        }
     }
 
     loop {
