@@ -158,7 +158,7 @@ Failure flow:
 - DNS failure, UDP send failure, timeout, invalid packet, or invalid timestamp logs an NTP failure.
 - The Wi-Fi task stays alive.
 - The RTC alarm loop keeps using the current RTC time.
-- If replacement alarm calculation fails before `main.rs` disables the RTC alarm IRQ, it logs the failure and leaves the current RTC/alarm state untouched.
+- If replacement alarm calculation fails after `main.rs` disables the RTC alarm IRQ but before it clears the RTC peripheral interrupt, it logs the failure, re-enables the IRQ, and leaves the RTC/alarm hardware state otherwise untouched.
 - If RTC update or alarm scheduling fails after `main.rs` has disabled the RTC alarm IRQ and cleared the peripheral interrupt, it logs a hard RTC alarm reschedule failure and re-enables the IRQ, but the previous hardware alarm must not be assumed intact because clearing the RTC interrupt can disable the alarm. Hardware verification should treat this as a failure unless a later recovery path installs a new alarm.
 
 ## Logging
