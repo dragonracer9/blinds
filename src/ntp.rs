@@ -47,7 +47,7 @@ pub fn parse_response_unix_secs(
         return Err(NtpError::InvalidPacket);
     }
 
-    if packet[1] == 0 {
+    if packet[1] == 0 || packet[1] >= 16 {
         return Err(NtpError::InvalidPacket);
     }
 
@@ -189,6 +189,16 @@ mod tests {
     fn parse_response_rejects_zero_stratum() {
         let mut packet = response_with_transmit_seconds(NTP_UNIX_EPOCH_OFFSET_SECS);
         packet[1] = 0;
+        assert_eq!(
+            parse_response_unix_secs(&packet, REQUEST_NONCE),
+            Err(NtpError::InvalidPacket)
+        );
+    }
+
+    #[test]
+    fn parse_response_rejects_unsynchronized_stratum() {
+        let mut packet = response_with_transmit_seconds(NTP_UNIX_EPOCH_OFFSET_SECS);
+        packet[1] = 16;
         assert_eq!(
             parse_response_unix_secs(&packet, REQUEST_NONCE),
             Err(NtpError::InvalidPacket)
