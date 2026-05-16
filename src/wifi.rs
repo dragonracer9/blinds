@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/wifi_credentials.rs"));
 const JOIN_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 static WIFI_STATE: StaticCell<cyw43::State> = StaticCell::new();
-static NET_RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
+static NET_RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
 
 #[repr(C, align(4))]
 struct AlignedBytes<const N: usize>([u8; N]);

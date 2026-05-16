@@ -295,3 +295,71 @@ mod tests {
         );
     }
 }
+
+#[cfg(target_arch = "arm")]
+pub async fn sync_once(
+    stack: embassy_net::Stack<'_>,
+    server: &str,
+) -> Result<DateTime, NtpError> {
+    use embassy_net::dns::DnsQueryType;
+    use embassy_net::udp::{PacketMetadata, UdpSocket};
+    use embassy_net::IpEndpoint;
+    use embassy_time::{Duration, Instant, Timer, with_timeout};
+
+    defmt::info!("ntp resolving");
+    let addrs = stack
+        .dns_query(server, DnsQueryType::A)
+        .await
+        .map_err(|_| NtpError::Dns)?;
+
+    let remote = addrs
+        .iter()
+        .next()
+        .map(|addr| IpEndpoint::new(*addr, 123))
+        .ok_or(NtpError::NoIpv4Address)?;
+
+    let mut rx_meta = [PacketMetadata::EMPTY; 1];
+    let mut tx_meta = [PacketMetadata::EMPTY; 1];
+    let mut rx_buffer = [0_u8; 128];
+    let mut tx_buffer = [0_u8; NTP_PACKET_LEN];
+    let mut socket = UdpSocket::new(
+        stack,
+        &mut rx_meta,
+        &mut rx_buffer,
+        &mut tx_meta,
+        &mut tx_buffer,
+    );
+
+    socket.bind(49_152).map_err(|_| NtpError::UdpBind)?;
+
+    let request_nonce = request_nonce_from_instant(Instant::now());
+    let request = build_request(request_nonce)?;
+    defmt::info!("ntp querying");
+    socket
+        .send_to(&request, remote)
+        .await
+        .map_err(|_| NtpError::UdpSend)?;
+
+    let mut response = [0_u8; 128];
+    let (len, metadata) = with_timeout(Duration::from_secs(10), socket.recv_from(&mut response))
+        .await
+        .map_err(|_| NtpError::Timeout)?
+        .map_err(|_| NtpError::UdpReceive)?;
+
+    if metadata.endpoint != remote {
+        return Err(NtpError::UnexpectedServer);
+    }
+
+    Timer::after_millis(1).await;
+
+    parse_response_datetime(&response[..len], request_nonce)
+}
+
+#[cfg(target_arch = "arm")]
+fn request_nonce_from_instant(instant: embassy_time::Instant) -> [u8; NTP_TIMESTAMP_LEN] {
+    let mut nonce = instant.as_ticks().to_be_bytes();
+    if nonce.iter().all(|byte| *byte == 0) {
+        nonce[NTP_TIMESTAMP_LEN - 1] = 1;
+    }
+    nonce
+}
