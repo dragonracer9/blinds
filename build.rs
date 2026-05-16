@@ -10,8 +10,9 @@ fn main() {
         return;
     }
 
-    let credentials = fs::read_to_string(".secrets/wifi.toml")
-        .unwrap_or_else(|err| panic!(".secrets/wifi.toml is required for ARM firmware builds: {err}"));
+    let credentials = fs::read_to_string(".secrets/wifi.toml").unwrap_or_else(|err| {
+        panic!(".secrets/wifi.toml is required for ARM firmware builds: {err}")
+    });
     let ssid = required_value(&credentials, "ssid");
     let password = required_value(&credentials, "password");
     validate_ssid(&ssid);
@@ -32,10 +33,10 @@ fn required_value(contents: &str, key: &str) -> String {
             continue;
         }
 
-        if let Some((found_key, raw_value)) = line.split_once('=') {
-            if found_key.trim() == key {
-                return parse_quoted_value(key, raw_value.trim());
-            }
+        if let Some((found_key, raw_value)) = line.split_once('=')
+            && found_key.trim() == key
+        {
+            return parse_quoted_value(key, raw_value.trim());
         }
     }
 
@@ -62,14 +63,14 @@ fn parse_quoted_value(key: &str, raw: &str) -> String {
 }
 
 fn validate_ssid(ssid: &str) {
-    let len = ssid.as_bytes().len();
+    let len = ssid.len();
     if !(1..=32).contains(&len) {
         panic!("ssid must be 1..=32 bytes");
     }
 }
 
 fn validate_password(password: &str) {
-    let len = password.as_bytes().len();
+    let len = password.len();
     if !password.is_ascii() || !(8..=63).contains(&len) {
         panic!("password must be an 8..=63 byte ASCII WPA passphrase");
     }
