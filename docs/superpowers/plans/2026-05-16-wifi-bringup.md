@@ -174,14 +174,14 @@ if [ -e .secrets/wifi.toml ]; then
 fi
 
 cargo build --target thumbv6m-none-eabi > /tmp/blinds-missing-wifi-credentials.log 2>&1
-status=$?
+build_status=$?
 cat /tmp/blinds-missing-wifi-credentials.log
 
 if [ -e "$backup" ]; then
     mv "$backup" .secrets/wifi.toml
 fi
 
-test "$status" -ne 0
+test "$build_status" -ne 0
 grep -q ".secrets/wifi.toml is required for ARM firmware builds" /tmp/blinds-missing-wifi-credentials.log
 ```
 
@@ -726,14 +726,14 @@ if [ -e .secrets/wifi.toml ]; then
 fi
 
 cargo build --target thumbv6m-none-eabi > /tmp/blinds-missing-wifi-credentials.log 2>&1
-status=$?
+build_status=$?
 cat /tmp/blinds-missing-wifi-credentials.log
 
 if [ -e "$backup" ]; then
     mv "$backup" .secrets/wifi.toml
 fi
 
-test "$status" -ne 0
+test "$build_status" -ne 0
 grep -q ".secrets/wifi.toml is required for ARM firmware builds" /tmp/blinds-missing-wifi-credentials.log
 ```
 
@@ -789,14 +789,14 @@ if [ -e .secrets/wifi.toml ]; then
 fi
 
 cargo build --target thumbv6m-none-eabi > /tmp/blinds-missing-wifi-credentials.log 2>&1
-status=$?
+build_status=$?
 cat /tmp/blinds-missing-wifi-credentials.log
 
 if [ -e "$backup" ]; then
     mv "$backup" .secrets/wifi.toml
 fi
 
-test "$status" -ne 0
+test "$build_status" -ne 0
 grep -q ".secrets/wifi.toml is required for ARM firmware builds" /tmp/blinds-missing-wifi-credentials.log
 ```
 
