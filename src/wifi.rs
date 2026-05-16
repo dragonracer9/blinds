@@ -1,4 +1,4 @@
-use cyw43::JoinOptions;
+use cyw43::{JoinAuth, JoinOptions};
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
 use defmt::{Debug2Format, info, warn};
 use embassy_executor::Spawner;
@@ -85,10 +85,10 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
 
     loop {
         info!("wifi joining");
-        match control
-            .join(WIFI_SSID, JoinOptions::new(WIFI_PASSWORD.as_bytes()))
-            .await
-        {
+        let mut options = JoinOptions::new(WIFI_PASSWORD.as_bytes());
+        options.auth = JoinAuth::Wpa2;
+
+        match control.join(WIFI_SSID, options).await {
             Ok(()) => break,
             Err(err) => {
                 warn!("wifi join failed status={=u32}", err.status);
