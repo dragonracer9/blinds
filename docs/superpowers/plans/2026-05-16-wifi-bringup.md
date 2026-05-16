@@ -366,8 +366,7 @@ These blobs are included in the ARM firmware image with `cyw43::aligned_bytes!`.
 Run:
 
 ```bash
-cd firmware/cyw43
-sha256sum -c SHA256SUMS
+sha256sum -c firmware/cyw43/SHA256SUMS
 ```
 
 Expected: all files report `OK`.
