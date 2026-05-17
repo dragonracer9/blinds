@@ -12,7 +12,7 @@ In scope:
 - Generate a 20 ms PWM period for a standard 50 Hz hobby-servo signal.
 - Generate configured neutral and target pulse widths.
 - Add a compile-time bring-up flag so the servo test can be enabled on demand.
-- When the flag is enabled, run one movement sequence: neutral, target, hold, neutral.
+- When the flag is enabled, run one movement sequence: neutral settle, target hold, neutral settle.
 - Keep pure PWM math host-testable.
 - Document MG995 electrical constraints and hardware verification steps.
 
@@ -32,6 +32,14 @@ The target servo is an MG995-class metal-gear hobby servo. It expects a repeated
 - neutral pulse: `1500 us`
 - target pulse: `2000 us`
 - movement hold: `1000 ms`
+- neutral settle before and after target movement: `500 ms`
+
+For this slice, accepted servo pulses are deliberately narrower than the mathematically valid PWM range:
+
+- minimum accepted pulse: `500 us`
+- maximum accepted pulse: `2500 us`
+
+Those bounds are conservative for MG995-class hobby servos and prevent a bad configuration from commanding extreme pulses during bring-up.
 
 The firmware controls only the signal line. The MG995 must be powered from a separate 5-6 V supply capable of handling high transient and stall current. The Pico and servo supply grounds must be common. The servo must not be powered from a GPIO pin or the Pico 3V3 rail.
 
@@ -90,7 +98,7 @@ Expected values:
 - `1500 us` -> `3750`
 - `2000 us` -> `5000`
 
-The implementation should keep this conversion as pure integer math in `src/servo.rs`, with host tests proving the expected values.
+The implementation should keep this conversion as pure integer math in `src/servo.rs`, with host tests proving the expected values and rejecting pulses outside `500..=2500 us`.
 
 ## Module Boundary
 
@@ -119,7 +127,13 @@ impl<'d> Servo<'d> {
 
     pub fn set_pulse_us(&mut self, pulse_us: u16);
 
-    pub async fn move_once(&mut self, target_pulse_us: u16, hold_ms: u32);
+    pub async fn move_once(
+        &mut self,
+        neutral_pulse_us: u16,
+        target_pulse_us: u16,
+        target_hold_ms: u32,
+        neutral_settle_ms: u32,
+    );
 }
 ```
 
@@ -133,20 +147,21 @@ When `servo-bringup` is enabled:
 
 1. `main.rs` constructs `Servo::new_gpio16(peripherals.PWM_SLICE0, peripherals.PIN_16, CONFIG.servo.neutral_pulse_us)`.
 2. It logs the PWM period and neutral pulse.
-3. It commands the target pulse from `CONFIG.servo.target_pulse_us`.
-4. It waits `CONFIG.servo.movement_duration_ms`.
-5. It returns to neutral.
-6. It continues normal firmware operation.
+3. It holds neutral for `500 ms` so the initial neutral pulse is observable and mechanically meaningful.
+4. It commands the target pulse from `CONFIG.servo.target_pulse_us`.
+5. It waits `CONFIG.servo.movement_duration_ms`.
+6. It returns to neutral.
+7. It holds neutral for `500 ms` before the local `Servo` value is dropped.
+8. It continues normal firmware operation.
 
 The bring-up motion should happen after peripheral initialization and before entering the main RTC/alarm event loop. Wi-Fi can still be spawned before or after the servo test, but the servo test must not depend on Wi-Fi or NTP.
 
 ## Error Handling
 
-The initial configured pulses are static and validated by tests. The hardware path should clamp or reject pulse widths that cannot fit in the 20 ms period. For this slice, static config validation is enough:
+The initial configured pulses are static and validated by tests. The hardware path should reject pulse widths outside the conservative servo range before calculating PWM compare values. For this slice, static config validation is enough:
 
-- neutral pulse must be greater than 0
-- target pulse must be greater than 0
-- each pulse must be less than the 20 ms PWM period
+- neutral pulse must be in `500..=2500 us`
+- target pulse must be in `500..=2500 us`
 - hold duration must be greater than 0
 
 Because the bring-up feature is deliberately enabled by the operator, a bad static configuration should fail tests or panic early rather than silently drive an unknown pulse.
@@ -155,10 +170,11 @@ Because the bring-up feature is deliberately enabled by the operator, a bad stat
 
 Host tests:
 
-- configured servo pulse values are nonzero and less than 20 ms
+- configured servo pulse values are in `500..=2500 us`
 - `1500 us` converts to compare value `3750`
 - `2000 us` converts to compare value `5000`
-- pulse equal to or above the 20 ms period is rejected
+- pulse below `500 us` is rejected
+- pulse above `2500 us` is rejected
 
 Host commands:
 
@@ -181,13 +197,21 @@ Hardware verification command:
 cargo run --target thumbv6m-none-eabi --features servo-bringup
 ```
 
+Safe hardware verification sequence:
+
+1. Connect Pico GND to the external servo supply ground.
+2. Keep the MG995 signal wire disconnected.
+3. Run the feature-enabled firmware and measure GPIO16 with a scope or logic analyzer.
+4. Confirm 50 Hz PWM, about 1.5 ms neutral pulse, and about 2.0 ms target pulse.
+5. Stop firmware, connect the MG995 signal wire to GPIO16, and rerun the feature-enabled firmware.
+
 Expected hardware result:
 
 - firmware logs that servo bring-up is enabled
 - signal on GPIO16 is a 50 Hz PWM waveform
 - neutral pulse is approximately 1.5 ms
 - target pulse is approximately 2.0 ms
-- the servo moves once to the target position and returns to neutral
+- the servo starts from neutral, moves once to the target position, and returns to neutral
 - subsequent boots without `--features servo-bringup` do not run the motion test
 
 ## Following Slice
