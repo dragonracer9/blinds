@@ -15,7 +15,10 @@ use blinds::rtc_clock::RtcClock;
     target_arch = "arm",
     any(feature = "servo-bringup", feature = "alarm-servo")
 ))]
-use blinds::servo::{NEUTRAL_SETTLE_MS, PWM_PERIOD_US, Servo, validate_bringup_sequence};
+use blinds::servo::{
+    NEUTRAL_SETTLE_MS, PWM_PERIOD_US, SERVO_PREFLIGHT_DELTA_US, SERVO_PREFLIGHT_HOLD_MS, Servo,
+    validate_bringup_sequence,
+};
 #[cfg(target_arch = "arm")]
 use blinds::time_sync;
 #[cfg(target_arch = "arm")]
@@ -81,12 +84,16 @@ async fn main(spawner: Spawner) {
             peripherals.PIN_16,
             CONFIG.servo.neutral_pulse_us,
         );
-        embassy_time::Timer::after(embassy_time::Duration::from_millis(u64::from(
-            NEUTRAL_SETTLE_MS,
-        )))
-        .await;
+        servo
+            .preflight_check(
+                CONFIG.servo.neutral_pulse_us,
+                SERVO_PREFLIGHT_DELTA_US,
+                SERVO_PREFLIGHT_HOLD_MS,
+                NEUTRAL_SETTLE_MS,
+            )
+            .await;
         servo.release_signal();
-        info!("alarm servo neutralized and released");
+        info!("alarm servo preflight complete");
         servo
     };
 

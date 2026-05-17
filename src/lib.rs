@@ -13,6 +13,7 @@ pub mod clock;
 pub mod config;
 pub mod ntp;
 pub mod servo;
+pub mod status_led;
 pub mod timezone;
 
 #[cfg(target_arch = "arm")]

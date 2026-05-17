@@ -7,6 +7,8 @@ pub const SERVO_BRINGUP_MIN_PULSE_US: u16 = 1_000;
 pub const SERVO_BRINGUP_MAX_PULSE_US: u16 = 2_000;
 pub const NEUTRAL_SETTLE_MS: u32 = 500;
 pub const SERVO_BRINGUP_MAX_HOLD_MS: u32 = 2_000;
+pub const SERVO_PREFLIGHT_DELTA_US: u16 = 25;
+pub const SERVO_PREFLIGHT_HOLD_MS: u32 = 120;
 
 #[cfg(all(feature = "alarm-servo", feature = "servo-bringup"))]
 compile_error!(
@@ -57,6 +59,20 @@ fn validate_bringup_pulse(pulse_us: u16) -> Result<(), ServoError> {
     Ok(())
 }
 
+pub fn preflight_pulses(neutral_pulse_us: u16, delta_us: u16) -> Result<(u16, u16), ServoError> {
+    let low = neutral_pulse_us
+        .checked_sub(delta_us)
+        .ok_or(ServoError::BringupPulseOutOfRange)?;
+    let high = neutral_pulse_us
+        .checked_add(delta_us)
+        .ok_or(ServoError::BringupPulseOutOfRange)?;
+
+    validate_bringup_pulse(low)?;
+    validate_bringup_pulse(high)?;
+
+    Ok((low, high))
+}
+
 #[cfg(all(
     target_arch = "arm",
     any(feature = "servo-bringup", feature = "alarm-servo")
@@ -71,8 +87,8 @@ mod arm {
     use fixed::traits::ToFixed;
 
     use super::{
-        EXPECTED_SYS_CLOCK_HZ, PWM_DIVIDER, PWM_TOP, ServoError, pulse_us_to_compare,
-        validate_bringup_sequence,
+        EXPECTED_SYS_CLOCK_HZ, PWM_DIVIDER, PWM_TOP, ServoError, preflight_pulses,
+        pulse_us_to_compare, validate_bringup_sequence,
     };
 
     pub struct Servo<'d> {
@@ -128,6 +144,30 @@ mod arm {
             Timer::after(Duration::from_millis(u64::from(neutral_settle_ms))).await;
             self.set_pulse_us(target_pulse_us)
                 .expect("servo target pulse out of range");
+            Timer::after(Duration::from_millis(u64::from(hold_ms))).await;
+            self.set_pulse_us(neutral_pulse_us)
+                .expect("servo neutral pulse out of range");
+            Timer::after(Duration::from_millis(u64::from(neutral_settle_ms))).await;
+        }
+
+        pub async fn preflight_check(
+            &mut self,
+            neutral_pulse_us: u16,
+            delta_us: u16,
+            hold_ms: u32,
+            neutral_settle_ms: u32,
+        ) {
+            let (low_pulse_us, high_pulse_us) = preflight_pulses(neutral_pulse_us, delta_us)
+                .expect("servo preflight outside safety bounds");
+
+            self.set_pulse_us(neutral_pulse_us)
+                .expect("servo neutral pulse out of range");
+            Timer::after(Duration::from_millis(u64::from(neutral_settle_ms))).await;
+            self.set_pulse_us(low_pulse_us)
+                .expect("servo preflight low pulse out of range");
+            Timer::after(Duration::from_millis(u64::from(hold_ms))).await;
+            self.set_pulse_us(high_pulse_us)
+                .expect("servo preflight high pulse out of range");
             Timer::after(Duration::from_millis(u64::from(hold_ms))).await;
             self.set_pulse_us(neutral_pulse_us)
                 .expect("servo neutral pulse out of range");
@@ -222,6 +262,23 @@ mod tests {
         assert_eq!(
             validate_bringup_sequence(1500, 2000, SERVO_BRINGUP_MAX_HOLD_MS + 1),
             Err(ServoError::BringupHoldOutOfRange)
+        );
+    }
+
+    #[test]
+    fn preflight_pulses_are_centered_around_neutral() {
+        assert_eq!(super::preflight_pulses(1500, 25), Ok((1475, 1525)));
+    }
+
+    #[test]
+    fn preflight_pulses_reject_out_of_range_values() {
+        assert_eq!(
+            super::preflight_pulses(SERVO_BRINGUP_MIN_PULSE_US, 25),
+            Err(ServoError::BringupPulseOutOfRange)
+        );
+        assert_eq!(
+            super::preflight_pulses(SERVO_BRINGUP_MAX_PULSE_US, 25),
+            Err(ServoError::BringupPulseOutOfRange)
         );
     }
 }

@@ -1,4 +1,5 @@
 use crate::config::CONFIG;
+use crate::status_led::BlinkPattern;
 use crate::{ntp, time_sync};
 use cyw43::{JoinAuth, JoinOptions};
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
@@ -20,6 +21,8 @@ include!(concat!(env!("OUT_DIR"), "/wifi_credentials.rs"));
 
 const JOIN_RETRY_DELAY: Duration = Duration::from_secs(5);
 const DHCP_CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
+const STATUS_LED_GPIO: u8 = 0;
+const STATUS_LED_BLINK_MS: u64 = 120;
 
 static WIFI_STATE: StaticCell<cyw43::State> = StaticCell::new();
 static NET_RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
@@ -128,7 +131,9 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
     } else {
         info!("wifi connected");
     }
+    blink_status_led(&mut control, BlinkPattern::WifiConnected).await;
 
+    let mut first_ntp_sync_pending = true;
     loop {
         match ntp::sync_with_fallback(stack, CONFIG.ntp.servers).await {
             Ok(utc) => {
@@ -142,6 +147,10 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
                     utc.time.second
                 );
                 time_sync::signal_ntp_utc(utc);
+                if first_ntp_sync_pending {
+                    blink_status_led(&mut control, BlinkPattern::FirstNtpSync).await;
+                    first_ntp_sync_pending = false;
+                }
                 Timer::after(Duration::from_secs(CONFIG.ntp.sync_interval_secs)).await;
             }
             Err(error) => {
@@ -162,6 +171,15 @@ async fn cyw43_task(
 #[embassy_executor::task]
 async fn net_task(mut runner: embassy_net::Runner<'static, cyw43::NetDriver<'static>>) -> ! {
     runner.run().await
+}
+
+async fn blink_status_led(control: &mut cyw43::Control<'_>, pattern: BlinkPattern) {
+    for _ in 0..pattern.blink_count() {
+        control.gpio_set(STATUS_LED_GPIO, true).await;
+        Timer::after_millis(STATUS_LED_BLINK_MS).await;
+        control.gpio_set(STATUS_LED_GPIO, false).await;
+        Timer::after_millis(STATUS_LED_BLINK_MS).await;
+    }
 }
 
 fn seed_from_mac(mac: [u8; 6]) -> u64 {

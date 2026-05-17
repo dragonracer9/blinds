@@ -97,7 +97,7 @@ mod tests {
     use crate::clock::DateTime;
     use crate::servo::{
         PWM_PERIOD_US, SERVO_BRINGUP_MAX_HOLD_MS, SERVO_BRINGUP_MAX_PULSE_US,
-        SERVO_BRINGUP_MIN_PULSE_US,
+        SERVO_BRINGUP_MIN_PULSE_US, SERVO_PREFLIGHT_DELTA_US, preflight_pulses,
     };
     use crate::timezone::LocalTimePolicy;
 
@@ -162,6 +162,7 @@ mod tests {
         assert!(u32::from(config.servo.neutral_pulse_us) < PWM_PERIOD_US);
         assert!(u32::from(config.servo.target_pulse_us) < PWM_PERIOD_US);
         assert!((1..=SERVO_BRINGUP_MAX_HOLD_MS).contains(&config.servo.movement_duration_ms));
+        assert!(preflight_pulses(config.servo.neutral_pulse_us, SERVO_PREFLIGHT_DELTA_US).is_ok());
     }
 
     #[test]
