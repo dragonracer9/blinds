@@ -12,6 +12,8 @@ use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
 use blinds::rtc_clock::RtcClock;
 #[cfg(target_arch = "arm")]
+use blinds::time_sync;
+#[cfg(target_arch = "arm")]
 use blinds::wifi::{self, WifiPeripherals};
 #[cfg(target_arch = "arm")]
 use defmt::{error, info};
@@ -19,6 +21,8 @@ use defmt::{error, info};
 use defmt_rtt as _;
 #[cfg(target_arch = "arm")]
 use embassy_executor::Spawner;
+#[cfg(target_arch = "arm")]
+use embassy_futures::select::{Either, select};
 #[cfg(target_arch = "arm")]
 use embassy_time::{Duration, with_timeout};
 #[cfg(target_arch = "arm")]
@@ -43,6 +47,7 @@ async fn main(spawner: Spawner) {
         CONFIG.alarm.utc_offset_minutes,
     )
     .unwrap();
+    let mut scheduled_alarm_utc = None;
 
     info!("blinds firmware boot");
 
@@ -67,15 +72,18 @@ async fn main(spawner: Spawner) {
                     CONFIG.alarm.utc_offset_minutes,
                 ) {
                     match rtc.schedule_alarm_utc(next_alarm) {
-                        Ok(()) => info!(
-                            "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                            next_alarm.date.year,
-                            next_alarm.date.month,
-                            next_alarm.date.day,
-                            next_alarm.time.hour,
-                            next_alarm.time.minute,
-                            next_alarm.time.second
-                        ),
+                        Ok(()) => {
+                            scheduled_alarm_utc = Some(next_alarm);
+                            info!(
+                                "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                next_alarm.date.year,
+                                next_alarm.date.month,
+                                next_alarm.date.day,
+                                next_alarm.time.hour,
+                                next_alarm.time.minute,
+                                next_alarm.time.second
+                            );
+                        }
                         Err(_) => error!("rtc alarm schedule failed"),
                     }
                 } else {
@@ -93,77 +101,180 @@ async fn main(spawner: Spawner) {
     spawner.spawn(wifi::run(spawner, wifi_peripherals)).unwrap();
 
     loop {
-        if with_timeout(
+        let alarm_wait = with_timeout(
             Duration::from_secs(CONFIG.rtc.status_log_interval_secs()),
             rtc_alarm::wait(),
-        )
-        .await
-        .is_err()
-        {
-            if let Some(now) = rtc.now_utc() {
-                info!(
-                    "rtc now utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                    now.date.year,
-                    now.date.month,
-                    now.date.day,
-                    now.time.hour,
-                    now.time.minute,
-                    now.time.second
-                );
-            } else {
-                error!("rtc now unavailable");
+        );
+
+        match select(alarm_wait, time_sync::wait_ntp_utc()).await {
+            Either::First(Ok(())) => {
+                if let Some(next_alarm) = process_rtc_alarm_event(&mut rtc, &mut alarm) {
+                    scheduled_alarm_utc = Some(next_alarm);
+                }
             }
+            Either::First(Err(_timeout)) => {
+                if let Some(now) = rtc.now_utc() {
+                    info!(
+                        "rtc now utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                        now.date.year,
+                        now.date.month,
+                        now.date.day,
+                        now.time.hour,
+                        now.time.minute,
+                        now.time.second
+                    );
+                } else {
+                    error!("rtc now unavailable");
+                }
+            }
+            Either::Second(utc) => {
+                rtc_alarm::disable();
 
-            continue;
-        }
-
-        info!("rtc alarm irq");
-
-        rtc.clear_interrupt();
-
-        if let Some(now) = rtc.now_utc() {
-            match handle_alarm_event(
-                &mut alarm,
-                now,
-                CONFIG.alarm.hour,
-                CONFIG.alarm.minute,
-                CONFIG.alarm.utc_offset_minutes,
-            ) {
-                Some(event) => {
-                    if event.decision == AlarmDecision::Fire {
-                        info!(
-                            "alarm fired utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                            now.date.year,
-                            now.date.month,
-                            now.date.day,
-                            now.time.hour,
-                            now.time.minute,
-                            now.time.second
-                        );
+                if rtc_alarm::try_take() {
+                    if let Some(next_alarm) = process_rtc_alarm_event(&mut rtc, &mut alarm) {
+                        scheduled_alarm_utc = Some(next_alarm);
                     }
+                    rtc_alarm::disable();
+                }
 
-                    match rtc.schedule_alarm_utc(event.next_alarm_utc) {
-                        Ok(()) => {
-                            info!(
-                                "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                                event.next_alarm_utc.date.year,
-                                event.next_alarm_utc.date.month,
-                                event.next_alarm_utc.date.day,
-                                event.next_alarm_utc.time.hour,
-                                event.next_alarm_utc.time.minute,
-                                event.next_alarm_utc.time.second
-                            );
-                            rtc_alarm::enable();
+                let Some(next_alarm) = next_alarm_utc(
+                    utc,
+                    CONFIG.alarm.hour,
+                    CONFIG.alarm.minute,
+                    CONFIG.alarm.utc_offset_minutes,
+                ) else {
+                    error!("rtc next alarm calculation failed");
+                    rtc_alarm::enable();
+                    continue;
+                };
+
+                if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
+                    process_rtc_alarm_event(&mut rtc, &mut alarm);
+                    rtc_alarm::disable();
+                }
+
+                rtc.clear_interrupt();
+
+                if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
+                    process_rtc_alarm_event(&mut rtc, &mut alarm);
+                    rtc_alarm::disable();
+                }
+
+                rtc_alarm::reset();
+
+                match rtc.try_set_utc(utc) {
+                    Ok(()) => {
+                        info!(
+                            "rtc synced from ntp utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                            utc.date.year,
+                            utc.date.month,
+                            utc.date.day,
+                            utc.time.hour,
+                            utc.time.minute,
+                            utc.time.second
+                        );
+
+                        match rtc.schedule_alarm_utc(next_alarm) {
+                            Ok(()) => {
+                                scheduled_alarm_utc = Some(next_alarm);
+                                rtc_alarm::reset();
+
+                                info!(
+                                    "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                    next_alarm.date.year,
+                                    next_alarm.date.month,
+                                    next_alarm.date.day,
+                                    next_alarm.time.hour,
+                                    next_alarm.time.minute,
+                                    next_alarm.time.second
+                                );
+                                rtc_alarm::enable();
+                            }
+                            Err(_) => {
+                                error!("rtc alarm reschedule failed after clear");
+                                scheduled_alarm_utc = None;
+                                rtc_alarm::enable();
+                            }
                         }
-                        Err(_) => error!("rtc alarm schedule failed"),
+                    }
+                    Err(_) => {
+                        error!("rtc ntp sync failed after clear");
+                        scheduled_alarm_utc = None;
+                        rtc_alarm::enable();
                     }
                 }
-                None => error!("alarm event handling failed"),
             }
-        } else {
-            error!("rtc now unavailable");
         }
     }
+}
+
+#[cfg(target_arch = "arm")]
+fn process_rtc_alarm_event(rtc: &mut RtcClock<'_>, alarm: &mut DailyAlarm) -> Option<DateTime> {
+    info!("rtc alarm irq");
+
+    rtc.clear_interrupt();
+
+    if let Some(now) = rtc.now_utc() {
+        match handle_alarm_event(
+            alarm,
+            now,
+            CONFIG.alarm.hour,
+            CONFIG.alarm.minute,
+            CONFIG.alarm.utc_offset_minutes,
+        ) {
+            Some(event) => {
+                if event.decision == AlarmDecision::Fire {
+                    info!(
+                        "alarm fired utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                        now.date.year,
+                        now.date.month,
+                        now.date.day,
+                        now.time.hour,
+                        now.time.minute,
+                        now.time.second
+                    );
+                }
+
+                match rtc.schedule_alarm_utc(event.next_alarm_utc) {
+                    Ok(()) => {
+                        info!(
+                            "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                            event.next_alarm_utc.date.year,
+                            event.next_alarm_utc.date.month,
+                            event.next_alarm_utc.date.day,
+                            event.next_alarm_utc.time.hour,
+                            event.next_alarm_utc.time.minute,
+                            event.next_alarm_utc.time.second
+                        );
+                        rtc_alarm::enable();
+                        Some(event.next_alarm_utc)
+                    }
+                    Err(_) => {
+                        error!("rtc alarm schedule failed");
+                        rtc_alarm::enable();
+                        None
+                    }
+                }
+            }
+            None => {
+                error!("alarm event handling failed");
+                rtc_alarm::enable();
+                None
+            }
+        }
+    } else {
+        error!("rtc now unavailable");
+        rtc_alarm::enable();
+        None
+    }
+}
+
+#[cfg(target_arch = "arm")]
+fn rtc_alarm_is_due_now(rtc: &RtcClock<'_>, scheduled_alarm_utc: Option<DateTime>) -> bool {
+    rtc.now_utc()
+        .zip(scheduled_alarm_utc)
+        .map(|(now, scheduled_alarm)| now >= scheduled_alarm)
+        .unwrap_or(false)
 }
 
 #[cfg(not(target_arch = "arm"))]

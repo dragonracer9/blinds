@@ -25,6 +25,18 @@ pub fn enable() {
     }
 }
 
+pub fn disable() {
+    interrupt::RTC_IRQ.disable();
+}
+
+pub fn reset() {
+    RTC_ALARM_SIGNAL.reset();
+}
+
+pub fn try_take() -> bool {
+    RTC_ALARM_SIGNAL.try_take().is_some()
+}
+
 pub async fn wait() {
     RTC_ALARM_SIGNAL.wait().await;
 }

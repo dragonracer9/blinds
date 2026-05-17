@@ -1,3 +1,5 @@
+use crate::config::CONFIG;
+use crate::{ntp, time_sync};
 use cyw43::{JoinAuth, JoinOptions};
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
 use defmt::{Debug2Format, info, warn};
@@ -19,7 +21,7 @@ include!(concat!(env!("OUT_DIR"), "/wifi_credentials.rs"));
 const JOIN_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 static WIFI_STATE: StaticCell<cyw43::State> = StaticCell::new();
-static NET_RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
+static NET_RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
 
 #[repr(C, align(4))]
 struct AlignedBytes<const N: usize>([u8; N]);
@@ -112,6 +114,24 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
         );
     } else {
         info!("wifi connected");
+    }
+
+    match ntp::sync_once(stack, CONFIG.ntp.server).await {
+        Ok(utc) => {
+            info!(
+                "ntp synced utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                utc.date.year,
+                utc.date.month,
+                utc.date.day,
+                utc.time.hour,
+                utc.time.minute,
+                utc.time.second
+            );
+            time_sync::signal_ntp_utc(utc);
+        }
+        Err(error) => {
+            warn!("ntp sync failed: {:?}", error);
+        }
     }
 
     loop {
