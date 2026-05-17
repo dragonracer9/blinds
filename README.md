@@ -1,0 +1,91 @@
+# Blinds Firmware
+
+Embedded Rust firmware for a Raspberry Pi Pico WH that opens blinds once per day with a servo.
+
+The firmware keeps UTC time in the RP2040 RTC, syncs time over Wi-Fi/NTP, schedules a 06:00 Europe/Berlin local alarm, and optionally moves a servo on GPIO16 when the software alarm decision fires.
+
+## Hardware
+
+- Raspberry Pi Pico WH, RP2040
+- CYW43439 Wi-Fi, using vendored firmware blobs in `firmware/cyw43/`
+- Servo signal on GPIO16 / PWM slice 0 channel A
+- SWD probe supported through `probe-rs`
+
+Current servo settings are in `src/config.rs`:
+
+- neutral pulse: `1500 us`
+- target pulse: `2000 us`
+- movement duration: `1000 ms`
+
+## Wi-Fi Credentials
+
+ARM firmware builds require local credentials:
+
+```toml
+# .secrets/wifi.toml
+ssid = "network"
+password = "password"
+```
+
+The `.secrets/*.toml` files are ignored by git. Credentials are compiled into the local firmware image and target artifacts.
+
+## Build And Check
+
+Host checks:
+
+```bash
+cargo fmt --check
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+Firmware build:
+
+```bash
+cargo build --target thumbv6m-none-eabi
+```
+
+Normal alarm servo build:
+
+```bash
+cargo build --target thumbv6m-none-eabi --features alarm-servo
+```
+
+Flash/run the normal alarm servo firmware:
+
+```bash
+cargo run --target thumbv6m-none-eabi --features alarm-servo
+```
+
+The configured runner is:
+
+```text
+probe-rs run --chip RP2040 --protocol swd --speed 1000 --rtt-scan-memory
+```
+
+## Test-Fire Build
+
+`alarm-servo-test-fire` seeds the RTC close to the alarm time so hardware movement can be checked quickly. It is deliberately fenced so it cannot be used by accident.
+
+To build or run it, set the explicit opt-in:
+
+```bash
+BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE=1 cargo run --target thumbv6m-none-eabi --features alarm-servo-test-fire
+```
+
+Without `BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE=1`, builds with `alarm-servo-test-fire` fail at compile time.
+
+## Local Operating Notes
+
+- The RTC stores UTC.
+- The alarm is configured for 06:00 Europe/Berlin local time, including daylight-saving transitions.
+- The software alarm guard fires at most once per local day while firmware state is retained.
+- The servo is treated as a button pusher: it neutralizes at boot, releases the signal low between active windows, and moves once per alarm fire.
+- Wi-Fi/NTP corrects RTC drift periodically. If networking is unavailable, the RTC alarm loop still runs from the last known RTC time.
+
+## Known Caveats
+
+- `last_fired_local_day` is RAM-only. If the device reboots after the alarm has already fired, it can fire again on the same local day.
+- The startup RTC seed is a bring-up fallback. Normal correctness depends on a successful NTP sync after boot.
+- Wi-Fi reconnect hardening after a post-boot connection drop is not implemented.
+- This project is intended for a local, physically accessible device, not unattended fleet deployment.
