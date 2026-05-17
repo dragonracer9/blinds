@@ -526,17 +526,29 @@ git commit -m "docs: record alarm servo integration"
 
 ## Hardware Verification
 
-- Status: Not run yet. This plan was written before implementation.
-- Required command: `cargo run --target thumbv6m-none-eabi --features alarm-servo`
-- Required setup: use a temporary deterministic alarm-test seed or equivalent documented trigger so `DailyAlarm` reaches `AlarmDecision::Fire` during the test run.
-- Required evidence: boot log with `alarm servo enabled`, boot neutraling followed by low signal, one alarm-approved servo movement, `alarm servo movement complete`, low signal after movement, and next RTC alarm scheduling log.
+- Date: 2026-05-17
+- Result: PASS
+- Command: `cargo run --target thumbv6m-none-eabi --features alarm-servo-test-fire`
+- Setup: forced-fire test seed enabled; servo first-run behavior had already looked good before this forced alarm run.
+- Evidence:
+  - boot log included `blinds firmware boot`
+  - alarm-servo initialization logged `alarm servo enabled gpio=16 period_us=20000 neutral_us=1500 target_us=2000 hold_ms=1000 neutral_settle_ms=500`
+  - boot neutraling completed with `alarm servo neutralized and released`
+  - forced-fire seed was active: `alarm servo test fire seed enabled`
+  - RTC was seeded to `2026-5-10 3:59:50`
+  - next alarm was scheduled for `2026-5-10 4:0:0`
+  - RTC alarm IRQ fired at the scheduled time
+  - software guard allowed the event: `alarm fired utc=2026-5-10 4:0:0`
+  - servo movement completed: `alarm servo movement complete`
+  - next daily alarm was scheduled for `2026-5-11 4:0:0`
+  - Wi-Fi join failures occurred during the run but did not block the RTC alarm loop or servo actuation.
 
 ## Hardware Verification Procedure
 
 Use this after the implementation passes host and ARM checks:
 
 ```bash
-cargo run --target thumbv6m-none-eabi --features alarm-servo
+cargo run --target thumbv6m-none-eabi --features alarm-servo-test-fire
 ```
 
 Before running hardware, use a temporary deterministic alarm-test seed or equivalent documented trigger so an alarm fire occurs during the run. Do not leave that temporary test seed in production code.

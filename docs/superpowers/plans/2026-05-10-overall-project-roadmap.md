@@ -271,13 +271,19 @@ Features:
 - alarm fire decisions mapped to one configured servo movement
 - NTP correction catch-up fire decisions mapped to the same servo movement
 - servo signal released low between active movement windows
+- `alarm-servo-test-fire` Cargo feature for deterministic forced-fire hardware verification
 - normal builds keep log-only alarm behavior
 
 Current limitations:
 
 - last-fired alarm state is still RAM-only
 - production boot policy for untrusted RTC time remains deferred
-- hardware verification should be recorded in the alarm-servo plan
+
+Hardware verification was recorded in `docs/superpowers/plans/2026-05-17-alarm-servo-integration.md`:
+
+- Date: 2026-05-17
+- Result: PASS
+- Evidence included `alarm servo test fire seed enabled`, `alarm fired utc=2026-5-10 4:0:0`, `alarm servo movement complete`, and next alarm rescheduled to `2026-5-11 4:0:0`.
 
 ## Later Slices
 
