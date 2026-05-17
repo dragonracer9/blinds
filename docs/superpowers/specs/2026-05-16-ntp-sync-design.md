@@ -52,7 +52,7 @@ Keep Wi-Fi setup in `src/wifi.rs`. After DHCP succeeds, `wifi::run` calls the NT
 
 Keep RTC ownership in `main.rs`. `main.rs` receives optional NTP sync events, first processes any already-queued RTC alarm event through the normal alarm state machine, then calculates the next alarm from the NTP UTC value before touching RTC alarm hardware. If that calculation succeeds, `main.rs` updates the RTC, schedules the already-validated next daily alarm, and re-enables the RTC alarm interrupt.
 
-Treat NTP time correction as an RTC alarm reschedule critical section, but do not discard a queued RTC alarm notification until it has been classified. Before changing the RTC from NTP, `main.rs` disables the RTC IRQ, checks the RTC alarm signal with a nonblocking take, and handles any queued alarm notification with the same `handle_alarm_event(&mut alarm, now, ...)` path used by the normal RTC alarm branch. It then computes the replacement next alarm from the NTP UTC value before clearing the RTC peripheral interrupt. Only after pending real alarm work is processed and the replacement alarm time is known may the NTP branch clear/reset alarm state for the reschedule. After setting the corrected UTC time and scheduling the next alarm, it resets the async alarm signal again before re-enabling the IRQ, but it must not clear the RTC peripheral interrupt after scheduling because the RTC driver clears by disabling the active alarm. This prevents stale notifications caused by the reschedule from being processed later without dropping a real alarm that arrived before the NTP sync branch ran, and avoids clearing the existing hardware alarm for an NTP value that cannot produce a replacement schedule.
+Treat NTP time correction as an RTC alarm reschedule critical section, but do not discard a queued or masked RTC alarm notification until it has been classified. Before changing the RTC from NTP, `main.rs` disables the RTC IRQ, checks the RTC alarm signal with a nonblocking take, and handles any queued alarm notification with the same `handle_alarm_event(&mut alarm, now, ...)` path used by the normal RTC alarm branch. It then computes the replacement next alarm from the NTP UTC value and checks whether the alarm became due while `RTC_IRQ` was masked before clearing the RTC peripheral interrupt. It checks again immediately after clearing and before resetting the async signal, so a rollover between the pre-clear sample and the clear is still routed through the alarm state machine. Only after pending or masked real alarm work is processed and the replacement alarm time is known may the NTP branch reset alarm state for the reschedule. After setting the corrected UTC time and scheduling the next alarm, it resets the async alarm signal again before re-enabling the IRQ, but it must not clear the RTC peripheral interrupt after scheduling because the RTC driver clears by disabling the active alarm. This prevents stale notifications caused by the reschedule from being processed later without dropping a real alarm that arrived, or became due, before the NTP sync branch reset the signal, and avoids clearing the existing hardware alarm for an NTP value that cannot produce a replacement schedule.
 
 ## Communication
 
@@ -148,10 +148,13 @@ Startup:
 11. `main.rs` nonblockingly takes any queued RTC alarm signal.
 12. If an RTC alarm signal was queued, `main.rs` processes it with the same alarm event helper used by the normal RTC alarm branch, then disables the RTC alarm IRQ again before continuing.
 13. `main.rs` calculates the replacement next alarm from the NTP UTC value. If calculation fails, it logs an error, re-enables the RTC alarm IRQ, and leaves the current RTC/alarm state untouched.
-14. `main.rs` clears the RTC peripheral interrupt and resets any queued RTC alarm signal that may now be stale from the reschedule boundary.
-15. `main.rs` sets RTC from NTP UTC and schedules the already-calculated next alarm.
-16. `main.rs` resets the queued RTC alarm signal again and re-enables the RTC alarm IRQ. It does not clear the RTC peripheral interrupt after scheduling the new alarm.
-17. The RTC alarm loop continues as before, with RTC alarm events still handled through the existing daily alarm state machine.
+14. `main.rs` checks whether the alarm became due while `RTC_IRQ` was masked. If it did, `main.rs` processes it with the same alarm event helper used by the normal RTC alarm branch, then disables the RTC alarm IRQ again before continuing.
+15. `main.rs` clears the RTC peripheral interrupt.
+16. `main.rs` checks again whether the alarm became due before the clear completed. If it did, `main.rs` processes it with the same alarm event helper used by the normal RTC alarm branch, then disables the RTC alarm IRQ again before continuing.
+17. `main.rs` resets any queued RTC alarm signal that may now be stale from the reschedule boundary.
+18. `main.rs` sets RTC from NTP UTC and schedules the already-calculated next alarm.
+19. `main.rs` resets the queued RTC alarm signal again and re-enables the RTC alarm IRQ. It does not clear the RTC peripheral interrupt after scheduling the new alarm.
+20. The RTC alarm loop continues as before, with RTC alarm events still handled through the existing daily alarm state machine.
 
 Failure flow:
 

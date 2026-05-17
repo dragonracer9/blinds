@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Date {
     pub year: u16,
     pub month: u8,
@@ -115,7 +115,7 @@ impl Time {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct DateTime {
     pub date: Date,
     pub time: Time,
@@ -310,6 +310,17 @@ mod tests {
         let local = utc.to_fixed_offset(-60).unwrap();
 
         assert_eq!(local, DateTime::new(2026, 5, 9, 23, 30, 0).unwrap());
+    }
+
+    #[test]
+    fn datetimes_order_chronologically() {
+        let earlier = DateTime::new(2026, 5, 10, 5, 59, 59).unwrap();
+        let alarm = DateTime::new(2026, 5, 10, 6, 0, 0).unwrap();
+        let later = DateTime::new(2026, 5, 11, 0, 0, 0).unwrap();
+
+        assert!(alarm >= earlier);
+        assert!(later > alarm);
+        assert!(earlier < later);
     }
 
     #[test]
