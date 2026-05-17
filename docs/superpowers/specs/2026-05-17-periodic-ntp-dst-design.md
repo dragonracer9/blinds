@@ -16,12 +16,13 @@ In scope:
 - Replace fixed-offset alarm scheduling with Europe/Berlin local civil time rules.
 - Keep RTC storage and RTC alarm hardware in UTC.
 - Preserve the existing same-local-day alarm guard across NTP corrections.
-- Add host tests for NTP server fallback policy and Berlin DST alarm calculations.
+- Add host tests for NTP server-list validation and Berlin DST alarm calculations.
 
 Out of scope:
 
 - General IANA timezone database support.
 - Runtime timezone selection.
+- General support for alarms during the Europe/Berlin DST transition gap or repeated hour. The production alarm is 06:00 local, which is outside those transition windows.
 - NTP authentication.
 - NTP clock discipline or gradual slew.
 - Sub-second timekeeping.
@@ -90,7 +91,7 @@ Use EU daylight-saving rules:
 - DST starts at 01:00 UTC on the last Sunday in March.
 - DST ends at 01:00 UTC on the last Sunday in October.
 
-For the current fixed 06:00 alarm, transition ambiguity is not a practical issue because 06:00 local occurs well after the DST transition. Still, the conversion functions should be correct around the transition instants:
+For the current fixed 06:00 alarm, transition ambiguity is not a practical issue because 06:00 local occurs well after the DST transition. The timezone conversion only needs to support unambiguous local alarm times such as 06:00. Still, the offset calculation should be correct around the transition instants:
 
 - Before the March transition instant, Berlin offset is +60 minutes.
 - At and after the March transition instant, Berlin offset is +120 minutes.
@@ -143,7 +144,7 @@ Current behavior must be preserved:
 - Forward and backward UTC corrections do not duplicate a same-local-day alarm.
 - The next RTC alarm is always scheduled as a UTC `DateTime`.
 
-`handle_alarm_event(...)` should accept the policy or the whole alarm config, then call `next_alarm_utc_for_policy(...)`.
+`handle_alarm_event(...)` should use the same local-time policy for both fire/no-fire decisions and next-alarm scheduling. It should calculate the next alarm before mutating `DailyAlarm` state, so a scheduling failure cannot mark a day as fired without returning an event.
 
 ## NTP Fallback And Periodic Sync
 
@@ -162,7 +163,7 @@ Behavior:
 
 - If the server list is empty, return `NtpError::NoServers`.
 - Try each configured server in order.
-- For each server, use the existing `sync_once(stack, server)` path.
+- For each server, use the existing `sync_once(stack, server)` path with a whole-attempt timeout of 15 seconds.
 - Return immediately on first success.
 - If all servers fail, return the last error.
 - Log each failed server attempt without logging credentials.
@@ -191,11 +192,12 @@ Keep the existing RTC correction model in `main.rs`:
 - NTP sync events arrive through `time_sync`.
 - `main.rs` disables RTC alarm IRQ before touching RTC state.
 - Queued or masked RTC alarm events are processed before clearing/rescheduling.
-- `main.rs` computes the replacement next alarm before setting RTC.
+- `main.rs` computes the replacement next alarm from the corrected NTP UTC sample before mutating `DailyAlarm` state or setting RTC.
+- Before stepping the RTC, `main.rs` evaluates the daily alarm against the corrected NTP UTC sample. This lets a forward NTP correction fire the current local day's alarm if the old RTC was slow and the corrected time has crossed the configured alarm time.
 - `main.rs` steps the RTC to the NTP UTC value.
 - `main.rs` schedules the next UTC alarm and re-enables RTC alarm IRQ.
 
-The only required algorithmic change in `main.rs` is replacing calls to fixed-offset `next_alarm_utc(...)` and fixed-offset alarm construction with policy-aware helpers.
+The required algorithmic changes in `main.rs` are replacing calls to fixed-offset `next_alarm_utc(...)` and fixed-offset alarm construction with policy-aware helpers, and checking the corrected NTP UTC sample for a missed same-day alarm before scheduling the replacement RTC alarm.
 
 ## Error Handling
 
@@ -205,7 +207,7 @@ Add NTP errors:
 NoServers,
 ```
 
-If all servers fail, the periodic sync loop logs a warning and waits `retry_interval_secs`.
+If a server attempt exceeds the 15-second whole-attempt timeout, it returns `NtpError::Timeout` and fallback continues with the next configured server. If all servers fail, the periodic sync loop logs a warning and waits `retry_interval_secs`.
 
 If a server succeeds but `main.rs` cannot calculate a next alarm, `main.rs` must leave current RTC/alarm state untouched and re-enable the RTC alarm IRQ as it does today.
 
@@ -224,6 +226,7 @@ Host tests:
 - Next 06:00 local alarm after DST end maps to 05:00 UTC.
 - Daily alarm fires once per Berlin local day.
 - Forward/backward NTP corrections on the same Berlin local day do not duplicate a fire.
+- A forward NTP correction that crosses today's Berlin 06:00 alarm fires the missed alarm once before scheduling tomorrow.
 - NTP config rejects an empty server list.
 
 ARM checks:
@@ -232,6 +235,8 @@ ARM checks:
 cargo build --target thumbv6m-none-eabi
 cargo clippy --target thumbv6m-none-eabi -- -D warnings
 ```
+
+ARM checks require real local Wi-Fi credentials in `.secrets/wifi.toml` because `build.rs` embeds them for firmware builds. If the file is absent, the implementation agent should ask the user to run ARM build, ARM clippy, or hardware verification locally with real credentials and report the output; agents must not create fake credentials.
 
 Hardware verification:
 

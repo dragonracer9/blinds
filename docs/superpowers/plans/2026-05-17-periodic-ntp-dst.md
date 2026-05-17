@@ -416,17 +416,17 @@ pub fn handle_alarm_event(
     alarm_minute: u8,
     local_time_policy: LocalTimePolicy,
 ) -> Option<AlarmEvent> {
+    let next_alarm_utc =
+        next_alarm_utc_for_policy(utc_now, alarm_hour, alarm_minute, local_time_policy)?;
+
     Some(AlarmEvent {
         decision: alarm.check(utc_now)?,
-        next_alarm_utc: next_alarm_utc_for_policy(
-            utc_now,
-            alarm_hour,
-            alarm_minute,
-            local_time_policy,
-        )?,
+        next_alarm_utc,
     })
 }
 ```
+
+This order is intentional: next-alarm calculation must succeed before `alarm.check(...)` can mutate `last_fired_local_day`.
 
 - [ ] **Step 4: Update tests to use explicit policies**
 
@@ -457,6 +457,12 @@ handle_alarm_event(
     0,
     LocalTimePolicy::FixedOffset { minutes: 0 },
 )
+```
+
+Update the affected test modules to import `LocalTimePolicy`, for example:
+
+```rust
+use crate::timezone::LocalTimePolicy;
 ```
 
 - [ ] **Step 5: Add Berlin alarm guard tests**
@@ -502,19 +508,17 @@ fn daily_alarm_uses_berlin_local_day_in_winter() {
 Run:
 
 ```bash
-cargo test clock alarm timezone config
+cargo test clock
+cargo test alarm
+cargo test timezone
+cargo test config
 ```
 
 Expected: all selected tests pass.
 
-- [ ] **Step 7: Commit Task 2**
+- [ ] **Step 7: Do not commit yet**
 
-Run:
-
-```bash
-git add src/config.rs src/clock.rs src/alarm.rs
-git commit -m "Use local time policy for daily alarms"
-```
+Do not commit this task by itself. `src/config.rs` has changed shape, but ARM `src/main.rs` still needs to be updated in Task 3. Commit Task 2 and Task 3 together after ARM-relevant code is buildable again.
 
 ## Task 3: Use Policy-Aware Scheduling In Firmware Main
 
@@ -574,7 +578,74 @@ Replace the final argument to `handle_alarm_event(...)` from `CONFIG.alarm.utc_o
 CONFIG.alarm.local_time_policy
 ```
 
-- [ ] **Step 5: Run host build/test checks**
+- [ ] **Step 5: Check corrected NTP UTC for a crossed alarm**
+
+In the NTP sync branch in `src/main.rs`, after pending old RTC alarm events have been processed, calculate `next_alarm` from the corrected NTP UTC sample first. If that succeeds, evaluate the alarm against the corrected NTP UTC sample before stepping the RTC:
+
+```rust
+let Some(next_alarm) = next_alarm_utc_for_policy(
+    utc,
+    CONFIG.alarm.hour,
+    CONFIG.alarm.minute,
+    CONFIG.alarm.local_time_policy,
+) else {
+    error!("rtc next alarm calculation failed");
+    rtc_alarm::enable();
+    continue;
+};
+```
+
+Then run:
+
+```rust
+match alarm.check(utc) {
+    Some(AlarmDecision::Fire) => {
+        info!(
+            "alarm fired after ntp correction utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+            utc.date.year,
+            utc.date.month,
+            utc.date.day,
+            utc.time.hour,
+            utc.time.minute,
+            utc.time.second
+        );
+    }
+    Some(AlarmDecision::Idle) => {}
+    None => {
+        error!("alarm check after ntp correction failed");
+        rtc_alarm::enable();
+        continue;
+    }
+}
+```
+
+This prevents a slow RTC from missing today's alarm when NTP steps time forward across the configured Berlin 06:00 alarm. Calculating `next_alarm` first is intentional: a scheduling calculation failure must not mark the local day as fired.
+
+- [ ] **Step 6: Add a host test for the crossed-alarm behavior**
+
+Add a host-testable helper or test around `DailyAlarm` showing this policy:
+
+```rust
+#[test]
+fn forward_ntp_correction_crossing_berlin_alarm_fires_once() {
+    let mut alarm = DailyAlarm::new(6, 0, LocalTimePolicy::EuropeBerlin).unwrap();
+
+    assert_eq!(
+        alarm.check(DateTime::new(2026, 7, 1, 3, 59, 0).unwrap()),
+        Some(AlarmDecision::Idle)
+    );
+    assert_eq!(
+        alarm.check(DateTime::new(2026, 7, 1, 4, 1, 0).unwrap()),
+        Some(AlarmDecision::Fire)
+    );
+    assert_eq!(
+        alarm.check(DateTime::new(2026, 7, 1, 4, 2, 0).unwrap()),
+        Some(AlarmDecision::Idle)
+    );
+}
+```
+
+- [ ] **Step 7: Run host build/test checks**
 
 Run:
 
@@ -585,12 +656,22 @@ cargo clippy --all-targets -- -D warnings
 
 Expected: both pass.
 
-- [ ] **Step 6: Commit Task 3**
+- [ ] **Step 8: Run or request ARM build check**
+
+Run this if real `.secrets/wifi.toml` exists:
+
+```bash
+cargo build --target thumbv6m-none-eabi
+```
+
+If `.secrets/wifi.toml` is absent, stop and ask the user to run the ARM build locally with real credentials and report the result. Do not create fake credentials.
+
+- [ ] **Step 9: Commit Tasks 2 and 3 together**
 
 Run:
 
 ```bash
-git add src/main.rs
+git add src/config.rs src/clock.rs src/alarm.rs src/main.rs
 git commit -m "Schedule RTC alarms with local time policy"
 ```
 
@@ -645,7 +726,7 @@ In `src/ntp.rs`, add variants:
 NoServers,
 ```
 
-- [ ] **Step 3: Add a pure fallback selection helper**
+- [ ] **Step 3: Add server-list validation**
 
 Add this host-testable helper to `src/ntp.rs`:
 
@@ -688,19 +769,15 @@ fn validate_servers_accepts_non_empty_server_names() {
 Run:
 
 ```bash
-cargo test ntp config
+cargo test ntp
+cargo test config
 ```
 
 Expected: all selected tests pass.
 
-- [ ] **Step 5: Commit Task 4**
+- [ ] **Step 5: Do not commit yet**
 
-Run:
-
-```bash
-git add src/config.rs src/ntp.rs
-git commit -m "Configure NTP server fallback"
-```
+Do not commit this task by itself. `src/config.rs` now uses `CONFIG.ntp.servers`, but ARM `src/wifi.rs` still needs to be updated in Task 5. Commit Task 4 and Task 5 together after ARM-relevant code is buildable again.
 
 ## Task 5: Implement ARM NTP Fallback And Periodic Sync
 
@@ -714,19 +791,28 @@ In the ARM section of `src/ntp.rs`, add:
 
 ```rust
 #[cfg(target_arch = "arm")]
+const NTP_SERVER_ATTEMPT_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(15);
+
+#[cfg(target_arch = "arm")]
 pub async fn sync_with_fallback(
     stack: embassy_net::Stack<'_>,
     servers: &[&str],
 ) -> Result<DateTime, NtpError> {
+    use embassy_time::with_timeout;
+
     validate_servers(servers)?;
 
     let mut last_error = NtpError::NoServers;
     for server in servers {
-        match sync_once(stack, server).await {
-            Ok(utc) => return Ok(utc),
-            Err(error) => {
+        match with_timeout(NTP_SERVER_ATTEMPT_TIMEOUT, sync_once(stack, server)).await {
+            Ok(Ok(utc)) => return Ok(utc),
+            Ok(Err(error)) => {
                 defmt::warn!("ntp server failed server={} error={:?}", server, error);
                 last_error = error;
+            }
+            Err(_) => {
+                defmt::warn!("ntp server failed server={} error={:?}", server, NtpError::Timeout);
+                last_error = NtpError::Timeout;
             }
         }
     }
@@ -734,6 +820,8 @@ pub async fn sync_with_fallback(
     Err(last_error)
 }
 ```
+
+The timeout wraps the whole per-server attempt, including DNS, socket setup, send, and receive. This keeps fallback and retry behavior bounded if any async network phase stalls.
 
 - [ ] **Step 2: Update Wi-Fi NTP loop**
 
@@ -768,28 +856,29 @@ loop {
 Run:
 
 ```bash
-cargo test ntp config
+cargo test ntp
+cargo test config
 cargo clippy --all-targets -- -D warnings
 ```
 
 Expected: all selected tests pass and host clippy passes.
 
-- [ ] **Step 4: Run ARM build**
+- [ ] **Step 4: Run or request ARM build**
 
-With `.secrets/wifi.toml` present, run:
+Run this if real `.secrets/wifi.toml` exists:
 
 ```bash
 cargo build --target thumbv6m-none-eabi
 ```
 
-Expected: firmware builds. If this fails because `.secrets/wifi.toml` is missing, create the local ignored file with the existing credential format and rerun.
+Expected: firmware builds. If `.secrets/wifi.toml` is absent, stop and ask the user to run the ARM build locally with real credentials and report the result. Do not create fake credentials.
 
-- [ ] **Step 5: Commit Task 5**
+- [ ] **Step 5: Commit Tasks 4 and 5 together**
 
 Run:
 
 ```bash
-git add src/ntp.rs src/wifi.rs
+git add src/config.rs src/ntp.rs src/wifi.rs
 git commit -m "Retry NTP periodically with server fallback"
 ```
 
@@ -810,16 +899,16 @@ cargo clippy --all-targets -- -D warnings
 
 Expected: all commands pass.
 
-- [ ] **Step 2: Run ARM verification**
+- [ ] **Step 2: Run or request ARM verification**
 
-With `.secrets/wifi.toml` present, run:
+Run these if real `.secrets/wifi.toml` exists:
 
 ```bash
 cargo build --target thumbv6m-none-eabi
 cargo clippy --target thumbv6m-none-eabi -- -D warnings
 ```
 
-Expected: both commands pass.
+Expected: both commands pass. If `.secrets/wifi.toml` is absent, stop and ask the user to run these commands locally with real credentials and report the result. Do not create fake credentials.
 
 - [ ] **Step 3: Hardware verification**
 
@@ -835,6 +924,8 @@ Run:
 ```bash
 cargo run --target thumbv6m-none-eabi
 ```
+
+If real `.secrets/wifi.toml` is absent or the hardware is not attached to the agent session, ask the user to run this locally with real credentials and report the RTT evidence. Do not create fake credentials.
 
 Expected RTT evidence:
 
