@@ -6,7 +6,7 @@ use blinds::alarm::{handle_alarm_event, should_actuate, should_check_alarm_after
 #[cfg(target_arch = "arm")]
 use blinds::clock::{Clock, DailyAlarm, DateTime};
 #[cfg(target_arch = "arm")]
-use blinds::config::CONFIG;
+use blinds::config::{CONFIG, initial_rtc_seed};
 #[cfg(target_arch = "arm")]
 use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
@@ -125,7 +125,10 @@ async fn main(spawner: Spawner) {
         info!("servo bring-up complete");
     }
 
-    let seed = DateTime::new(2026, 5, 10, 5, 59, 50).unwrap();
+    #[cfg(feature = "alarm-servo-test-fire")]
+    info!("alarm servo test fire seed enabled");
+
+    let seed = initial_rtc_seed();
     match rtc.try_set_utc(seed) {
         Ok(()) => {
             info!(

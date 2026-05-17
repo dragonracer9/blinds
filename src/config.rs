@@ -1,3 +1,4 @@
+use crate::clock::DateTime;
 use crate::timezone::LocalTimePolicy;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,8 +84,17 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
     },
 };
 
+pub fn initial_rtc_seed() -> DateTime {
+    if cfg!(feature = "alarm-servo-test-fire") {
+        DateTime::new(2026, 5, 10, 3, 59, 50).unwrap()
+    } else {
+        DateTime::new(2026, 5, 10, 5, 59, 50).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::clock::DateTime;
     use crate::servo::{
         PWM_PERIOD_US, SERVO_BRINGUP_MAX_HOLD_MS, SERVO_BRINGUP_MAX_PULSE_US,
         SERVO_BRINGUP_MIN_PULSE_US,
@@ -95,6 +105,24 @@ mod tests {
 
     fn config() -> FirmwareConfig {
         CONFIG
+    }
+
+    #[cfg(not(feature = "alarm-servo-test-fire"))]
+    #[test]
+    fn initial_rtc_seed_uses_normal_bringup_seed() {
+        assert_eq!(
+            super::initial_rtc_seed(),
+            DateTime::new(2026, 5, 10, 5, 59, 50).unwrap()
+        );
+    }
+
+    #[cfg(feature = "alarm-servo-test-fire")]
+    #[test]
+    fn initial_rtc_seed_forces_alarm_fire_soon() {
+        assert_eq!(
+            super::initial_rtc_seed(),
+            DateTime::new(2026, 5, 10, 3, 59, 50).unwrap()
+        );
     }
 
     #[test]

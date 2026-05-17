@@ -6,6 +6,7 @@ build = "build.rs"
 
 [features]
 alarm-servo = ["embassy-rp/unstable-pac"]
+alarm-servo-test-fire = ["alarm-servo"]
 servo-bringup = ["embassy-rp/unstable-pac"]
 
 [dependencies]
