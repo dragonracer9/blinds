@@ -8,7 +8,15 @@ pub const SERVO_BRINGUP_MAX_PULSE_US: u16 = 2_000;
 pub const NEUTRAL_SETTLE_MS: u32 = 500;
 pub const SERVO_BRINGUP_MAX_HOLD_MS: u32 = 2_000;
 
-#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+#[cfg(all(feature = "alarm-servo", feature = "servo-bringup"))]
+compile_error!(
+    "features `alarm-servo` and `servo-bringup` both claim GPIO16/PWM_SLICE0; enable only one"
+);
+
+#[cfg(all(
+    target_arch = "arm",
+    any(feature = "servo-bringup", feature = "alarm-servo")
+))]
 pub const EXPECTED_SYS_CLOCK_HZ: u32 = 125_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,7 +57,10 @@ fn validate_bringup_pulse(pulse_us: u16) -> Result<(), ServoError> {
     Ok(())
 }
 
-#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+#[cfg(all(
+    target_arch = "arm",
+    any(feature = "servo-bringup", feature = "alarm-servo")
+))]
 mod arm {
     use embassy_rp::Peripheral;
     use embassy_rp::clocks::clk_sys_freq;
@@ -144,7 +155,10 @@ mod arm {
     }
 }
 
-#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+#[cfg(all(
+    target_arch = "arm",
+    any(feature = "servo-bringup", feature = "alarm-servo")
+))]
 pub use arm::Servo;
 
 #[cfg(test)]

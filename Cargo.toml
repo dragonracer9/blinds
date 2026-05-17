@@ -5,6 +5,7 @@ edition = "2024"
 build = "build.rs"
 
 [features]
+alarm-servo = ["embassy-rp/unstable-pac"]
 servo-bringup = ["embassy-rp/unstable-pac"]
 
 [dependencies]
