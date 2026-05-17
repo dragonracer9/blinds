@@ -14,7 +14,7 @@
 
 - Modify `Cargo.toml`: add the `servo-bringup` feature and direct ARM dependency on `fixed`.
 - Modify `src/lib.rs`: export `servo`.
-- Create `src/servo.rs`: PWM constants, pulse-to-compare conversion, host tests, and ARM-only `Servo` wrapper.
+- Create `src/servo.rs`: PWM constants, pulse-to-compare conversion, host tests, and ARM-only feature-gated `Servo` wrapper.
 - Modify `src/config.rs`: strengthen servo config validation for a 20 ms period.
 - Modify `src/main.rs`: conditionally construct and run the servo bring-up sequence when `servo-bringup` is enabled.
 - Modify `docs/superpowers/plans/2026-05-10-overall-project-roadmap.md`: update the current next slice state after implementation.
@@ -43,11 +43,18 @@ pub const PWM_TOP: u16 = 49_999;
 pub const PWM_DIVIDER: u8 = 50;
 pub const SERVO_MIN_PULSE_US: u16 = 500;
 pub const SERVO_MAX_PULSE_US: u16 = 2_500;
+pub const SERVO_BRINGUP_MIN_PULSE_US: u16 = 1_000;
+pub const SERVO_BRINGUP_MAX_PULSE_US: u16 = 2_000;
 pub const NEUTRAL_SETTLE_MS: u32 = 500;
+pub const SERVO_BRINGUP_MAX_HOLD_MS: u32 = 2_000;
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+pub const EXPECTED_SYS_CLOCK_HZ: u32 = 125_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServoError {
     PulseOutOfRange,
+    BringupPulseOutOfRange,
+    BringupHoldOutOfRange,
 }
 
 pub fn pulse_us_to_compare(_pulse_us: u16) -> Result<u16, ServoError> {
@@ -123,6 +130,23 @@ pub fn pulse_us_to_compare(pulse_us: u16) -> Result<u16, ServoError> {
 
     u16::try_from(compare).map_err(|_| ServoError::PulseOutOfRange)
 }
+
+pub fn validate_bringup_sequence(
+    neutral_pulse_us: u16,
+    target_pulse_us: u16,
+    hold_ms: u32,
+) -> Result<(), ServoError> {
+    if !(SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US).contains(&neutral_pulse_us) {
+        return Err(ServoError::BringupPulseOutOfRange);
+    }
+    if !(SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US).contains(&target_pulse_us) {
+        return Err(ServoError::BringupPulseOutOfRange);
+    }
+    if !(1..=SERVO_BRINGUP_MAX_HOLD_MS).contains(&hold_ms) {
+        return Err(ServoError::BringupHoldOutOfRange);
+    }
+    Ok(())
+}
 ```
 
 - [ ] **Step 2: Strengthen servo config tests**
@@ -130,7 +154,10 @@ pub fn pulse_us_to_compare(pulse_us: u16) -> Result<u16, ServoError> {
 Update `src/config.rs` test imports:
 
 ```rust
-use crate::servo::{PWM_PERIOD_US, SERVO_MAX_PULSE_US, SERVO_MIN_PULSE_US};
+use crate::servo::{
+    PWM_PERIOD_US, SERVO_BRINGUP_MAX_HOLD_MS, SERVO_BRINGUP_MAX_PULSE_US,
+    SERVO_BRINGUP_MIN_PULSE_US,
+};
 use crate::timezone::LocalTimePolicy;
 ```
 
@@ -142,13 +169,14 @@ fn servo_config_is_valid() {
     let config = config();
 
     assert_eq!(config.servo.gpio_pin, 16);
-    assert!(config.servo.neutral_pulse_us >= SERVO_MIN_PULSE_US);
-    assert!(config.servo.neutral_pulse_us <= SERVO_MAX_PULSE_US);
+    assert!(config.servo.neutral_pulse_us >= SERVO_BRINGUP_MIN_PULSE_US);
+    assert!(config.servo.neutral_pulse_us <= SERVO_BRINGUP_MAX_PULSE_US);
     assert!(u32::from(config.servo.neutral_pulse_us) < PWM_PERIOD_US);
-    assert!(config.servo.target_pulse_us >= SERVO_MIN_PULSE_US);
-    assert!(config.servo.target_pulse_us <= SERVO_MAX_PULSE_US);
+    assert!(config.servo.target_pulse_us >= SERVO_BRINGUP_MIN_PULSE_US);
+    assert!(config.servo.target_pulse_us <= SERVO_BRINGUP_MAX_PULSE_US);
     assert!(u32::from(config.servo.target_pulse_us) < PWM_PERIOD_US);
     assert!(config.servo.movement_duration_ms > 0);
+    assert!(config.servo.movement_duration_ms <= SERVO_BRINGUP_MAX_HOLD_MS);
 }
 ```
 
@@ -182,7 +210,7 @@ Update `Cargo.toml`:
 
 ```toml
 [features]
-servo-bringup = []
+servo-bringup = ["embassy-rp/unstable-pac"]
 
 [dependencies]
 
@@ -205,29 +233,33 @@ static_cell = "2"
 portable-atomic = { version = "1", features = ["critical-section"] }
 ```
 
-- [ ] **Step 2: Add ARM-only Servo driver imports and type**
+- [ ] **Step 2: Add ARM-only feature-gated Servo driver imports and type**
 
 Append this to `src/servo.rs` after the host-tested math:
 
 ```rust
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 use embassy_rp::{
+    clocks::clk_sys_freq,
+    pac,
     peripherals::{PIN_16, PWM_SLICE0},
     pwm::{Config as PwmConfig, Pwm},
 };
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 use embassy_time::{Duration, Timer};
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 use fixed::traits::ToFixed;
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 pub struct Servo<'d> {
     pwm: Pwm<'d>,
 }
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 impl<'d> Servo<'d> {
     pub fn new_gpio16(slice: PWM_SLICE0, pin: PIN_16, neutral_pulse_us: u16) -> Self {
+        assert_eq!(clk_sys_freq(), EXPECTED_SYS_CLOCK_HZ);
+        validate_bringup_sequence(neutral_pulse_us, neutral_pulse_us, 1).unwrap();
         let mut config = pwm_config();
         config.compare_a = pulse_us_to_compare(neutral_pulse_us).unwrap();
 
@@ -249,6 +281,7 @@ impl<'d> Servo<'d> {
         target_hold_ms: u32,
         neutral_settle_ms: u32,
     ) {
+        validate_bringup_sequence(neutral_pulse_us, target_pulse_us, target_hold_ms).unwrap();
         self.set_pulse_us(neutral_pulse_us);
         Timer::after(Duration::from_millis(u64::from(neutral_settle_ms))).await;
         self.set_pulse_us(target_pulse_us);
@@ -256,9 +289,14 @@ impl<'d> Servo<'d> {
         self.set_pulse_us(neutral_pulse_us);
         Timer::after(Duration::from_millis(u64::from(neutral_settle_ms))).await;
     }
+
+    pub fn deactivate(self) {
+        drop(self.pwm);
+        set_gpio16_output_low();
+    }
 }
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 fn pwm_config() -> PwmConfig {
     let mut config = PwmConfig::default();
     config.phase_correct = false;
@@ -266,9 +304,20 @@ fn pwm_config() -> PwmConfig {
     config.top = PWM_TOP;
     config
 }
+
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+fn set_gpio16_output_low() {
+    const GPIO16_BIT: u32 = 1 << 16;
+
+    pac::SIO.gpio_out(0).value_clr().write_value(GPIO16_BIT);
+    pac::SIO.gpio_oe(0).value_set().write_value(GPIO16_BIT);
+    pac::IO_BANK0.gpio(16).ctrl().write(|w| {
+        w.set_funcsel(pac::io::vals::Gpio0ctrlFuncsel::SIO_0 as _);
+    });
+}
 ```
 
-- [ ] **Step 3: Run host checks**
+- [ ] **Step 3: Run host and ARM lint checks**
 
 Run:
 
@@ -276,9 +325,10 @@ Run:
 cargo fmt --check
 cargo test servo
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi --features servo-bringup -- -D warnings
 ```
 
-Expected: all pass on host. The ARM-only driver is not compiled by these host commands.
+Expected: host tests and host clippy pass; ARM feature clippy compiles the ARM-only driver.
 
 - [ ] **Step 4: Run ARM build without feature**
 
@@ -308,7 +358,7 @@ Add this near the other ARM imports in `src/main.rs`:
 
 ```rust
 #[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
-use blinds::servo::{Servo, NEUTRAL_SETTLE_MS};
+use blinds::servo::{validate_bringup_sequence, Servo, NEUTRAL_SETTLE_MS, PWM_PERIOD_US};
 ```
 
 - [ ] **Step 2: Run the servo sequence only when the feature is enabled**
@@ -319,13 +369,20 @@ In `main`, after `info!("blinds firmware boot");`, add:
     #[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
     {
         info!(
-            "servo bring-up enabled gpio={=u8} neutral_us={=u16} target_us={=u16} hold_ms={=u32} neutral_settle_ms={=u32}",
+            "servo bring-up enabled gpio={=u8} period_us={=u32} neutral_us={=u16} target_us={=u16} hold_ms={=u32} neutral_settle_ms={=u32}",
             CONFIG.servo.gpio_pin,
+            PWM_PERIOD_US,
             CONFIG.servo.neutral_pulse_us,
             CONFIG.servo.target_pulse_us,
             CONFIG.servo.movement_duration_ms,
             NEUTRAL_SETTLE_MS
         );
+        validate_bringup_sequence(
+            CONFIG.servo.neutral_pulse_us,
+            CONFIG.servo.target_pulse_us,
+            CONFIG.servo.movement_duration_ms,
+        )
+        .unwrap();
 
         let mut servo = Servo::new_gpio16(
             peripherals.PWM_SLICE0,
@@ -340,6 +397,7 @@ In `main`, after `info!("blinds firmware boot");`, add:
                 NEUTRAL_SETTLE_MS,
             )
             .await;
+        servo.deactivate();
         info!("servo bring-up complete");
     }
 ```
@@ -354,6 +412,7 @@ Run:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi --features servo-bringup -- -D warnings
 ```
 
 Expected: all pass.
@@ -407,6 +466,8 @@ Pico GPIO16  -> scope or logic analyzer input
 MG995 signal -> disconnected for the first measurement run
 ```
 
+Use current protection for the first motion run and keep the servo mechanically safe. The first signal-connected run should not be able to drive blinds or linkage into an end stop.
+
 Run:
 
 ```bash
@@ -433,8 +494,9 @@ Expected:
 - `servo bring-up enabled ...` log appears
 - neutral is held before movement
 - servo moves once and returns to neutral
-- neutral is held before PWM output is dropped
+- neutral is held before GPIO16 is left output-low
 - `servo bring-up complete` log appears
+- power down the servo supply or disconnect the signal before changing the mechanical setup
 
 - [ ] **Step 3: Record verification in this plan**
 
@@ -448,17 +510,18 @@ Date: 2026-05-17
 - `cargo fmt --check`: PASS
 - `cargo test`: PASS
 - `cargo clippy --all-targets -- -D warnings`: PASS
+- `cargo clippy --target thumbv6m-none-eabi --features servo-bringup -- -D warnings`: PASS
 - `cargo build --target thumbv6m-none-eabi`: PASS
 - `cargo build --target thumbv6m-none-eabi --features servo-bringup`: PASS
 - `cargo run --target thumbv6m-none-eabi`: PASS, no servo bring-up motion
-- `cargo run --target thumbv6m-none-eabi --features servo-bringup`: PASS, GPIO16 50 Hz PWM observed before connecting signal; MG995 held neutral, moved target, and returned to neutral after connecting signal
+- `cargo run --target thumbv6m-none-eabi --features servo-bringup`: PASS, GPIO16 50 Hz PWM observed before connecting signal; MG995 held neutral, moved target, returned to neutral, and GPIO16 was left output-low after connecting signal
 ```
 
 If hardware verification is not run, replace only the hardware-run lines with:
 
 ```markdown
-- `cargo run --target thumbv6m-none-eabi`: NOT RUN, hardware verification pending
-- `cargo run --target thumbv6m-none-eabi --features servo-bringup`: NOT RUN, hardware verification pending
+- `cargo run --target thumbv6m-none-eabi`: NOT RUN, normal non-feature hardware run pending
+- `cargo run --target thumbv6m-none-eabi --features servo-bringup`: PASS, MG995 moved once, returned to neutral, and was disconnected after the run
 ```
 
 - [ ] **Step 4: Update the roadmap**
@@ -482,8 +545,12 @@ Features:
 - GPIO16 / PWM slice 0 channel A hardware driver for MG995 bring-up
 - 50 Hz / 20 ms PWM period
 - configured neutral and target pulse widths
+- bring-up pulse bounds of `1000..=2000 us`
+- bring-up target hold cap of `2000 ms`
 - opt-in `servo-bringup` Cargo feature
 - feature-enabled one-shot movement sequence with neutral pre-hold, target hold, and neutral post-hold
+- ARM runtime clock check before PWM setup
+- inactive output-low GPIO16 state after the bring-up sequence
 
 Current limitation:
 
@@ -509,6 +576,7 @@ Run:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi --features servo-bringup -- -D warnings
 cargo build --target thumbv6m-none-eabi
 cargo build --target thumbv6m-none-eabi --features servo-bringup
 ```
@@ -517,7 +585,7 @@ Expected:
 
 - formatting passes
 - all host tests pass
-- clippy reports no warnings
+- host and ARM feature clippy report no warnings
 - both ARM firmware builds pass when real Wi-Fi credentials are present
 
 Hardware verification:
@@ -530,3 +598,16 @@ Expected:
 
 - one opt-in MG995 movement sequence with neutral pre-hold and post-hold
 - no normal-boot servo movement without the feature
+
+## Verification Results
+
+Date: 2026-05-17
+
+- `cargo fmt --check`: PASS
+- `cargo test`: PASS, 66 lib tests and 0 main tests passed
+- `cargo clippy --all-targets -- -D warnings`: PASS
+- `cargo clippy --target thumbv6m-none-eabi --features servo-bringup -- -D warnings`: PASS
+- `cargo build --target thumbv6m-none-eabi`: PASS
+- `cargo build --target thumbv6m-none-eabi --features servo-bringup`: PASS
+- `cargo run --target thumbv6m-none-eabi`: NOT RUN, normal non-feature hardware run pending
+- `cargo run --target thumbv6m-none-eabi --features servo-bringup`: PASS, MG995 moved once, returned to neutral, and was disconnected after the run

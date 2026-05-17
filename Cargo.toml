@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
+[features]
+servo-bringup = ["embassy-rp/unstable-pac"]
+
 [dependencies]
 
 [target.'cfg(target_arch = "arm")'.dependencies]
@@ -19,6 +22,7 @@ embassy-net = { version = "0.6", features = ["defmt", "dhcpv4", "dns", "medium-e
 embassy-rp = { version = "0.3", features = ["defmt", "time-driver", "critical-section-impl", "rp2040"] }
 embassy-sync = "0.6"
 embassy-time = { version = "0.4", features = ["defmt"] }
+fixed = "1"
 panic-probe = { version = "0.3", features = ["print-defmt"] }
 static_cell = "2"
 portable-atomic = { version = "1", features = ["critical-section"] }

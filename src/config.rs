@@ -85,6 +85,10 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
 
 #[cfg(test)]
 mod tests {
+    use crate::servo::{
+        PWM_PERIOD_US, SERVO_BRINGUP_MAX_HOLD_MS, SERVO_BRINGUP_MAX_PULSE_US,
+        SERVO_BRINGUP_MIN_PULSE_US,
+    };
     use crate::timezone::LocalTimePolicy;
 
     use super::{CONFIG, CredentialsSource, FirmwareConfig};
@@ -118,9 +122,18 @@ mod tests {
     fn servo_config_is_valid() {
         let config = config();
 
-        assert!(config.servo.neutral_pulse_us > 0);
-        assert!(config.servo.target_pulse_us > 0);
-        assert!(config.servo.movement_duration_ms > 0);
+        assert_eq!(config.servo.gpio_pin, 16);
+        assert!(
+            (SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US)
+                .contains(&config.servo.neutral_pulse_us)
+        );
+        assert!(
+            (SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US)
+                .contains(&config.servo.target_pulse_us)
+        );
+        assert!(u32::from(config.servo.neutral_pulse_us) < PWM_PERIOD_US);
+        assert!(u32::from(config.servo.target_pulse_us) < PWM_PERIOD_US);
+        assert!((1..=SERVO_BRINGUP_MAX_HOLD_MS).contains(&config.servo.movement_duration_ms));
     }
 
     #[test]

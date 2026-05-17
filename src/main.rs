@@ -11,6 +11,8 @@ use blinds::config::CONFIG;
 use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
 use blinds::rtc_clock::RtcClock;
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+use blinds::servo::{NEUTRAL_SETTLE_MS, PWM_PERIOD_US, Servo, validate_bringup_sequence};
 #[cfg(target_arch = "arm")]
 use blinds::time_sync;
 #[cfg(target_arch = "arm")]
@@ -52,6 +54,41 @@ async fn main(spawner: Spawner) {
     let mut scheduled_alarm_utc = None;
 
     info!("blinds firmware boot");
+
+    #[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+    {
+        info!(
+            "servo bring-up enabled gpio={=u8} period_us={=u32} neutral_us={=u16} target_us={=u16} hold_ms={=u32} neutral_settle_ms={=u32}",
+            CONFIG.servo.gpio_pin,
+            PWM_PERIOD_US,
+            CONFIG.servo.neutral_pulse_us,
+            CONFIG.servo.target_pulse_us,
+            CONFIG.servo.movement_duration_ms,
+            NEUTRAL_SETTLE_MS
+        );
+        validate_bringup_sequence(
+            CONFIG.servo.neutral_pulse_us,
+            CONFIG.servo.target_pulse_us,
+            CONFIG.servo.movement_duration_ms,
+        )
+        .expect("servo bring-up config outside safety bounds");
+
+        let mut servo = Servo::new_gpio16(
+            peripherals.PWM_SLICE0,
+            peripherals.PIN_16,
+            CONFIG.servo.neutral_pulse_us,
+        );
+        servo
+            .move_once(
+                CONFIG.servo.neutral_pulse_us,
+                CONFIG.servo.target_pulse_us,
+                CONFIG.servo.movement_duration_ms,
+                NEUTRAL_SETTLE_MS,
+            )
+            .await;
+        servo.deactivate();
+        info!("servo bring-up complete");
+    }
 
     let seed = DateTime::new(2026, 5, 10, 5, 59, 50).unwrap();
     match rtc.try_set_utc(seed) {

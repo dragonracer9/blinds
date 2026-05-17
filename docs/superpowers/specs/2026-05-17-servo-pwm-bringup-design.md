@@ -34,14 +34,14 @@ The target servo is an MG995-class metal-gear hobby servo. It expects a repeated
 - movement hold: `1000 ms`
 - neutral settle before and after target movement: `500 ms`
 
-For this slice, accepted servo pulses are deliberately narrower than the mathematically valid PWM range:
+For this slice, accepted servo pulses are split into two ranges:
 
-- minimum accepted pulse: `500 us`
-- maximum accepted pulse: `2500 us`
+- absolute servo sanity envelope: `500..=2500 us`
+- bring-up configuration envelope: `1000..=2000 us`
 
-Those bounds are conservative for MG995-class hobby servos and prevent a bad configuration from commanding extreme pulses during bring-up.
+The absolute envelope rejects nonsensical servo pulses before PWM compare calculation. The narrower bring-up envelope is the safety boundary for this first mechanical test; it keeps the initial run away from endpoint-class commands while preserving the configured `1500 us` neutral and `2000 us` target.
 
-The firmware controls only the signal line. The MG995 must be powered from a separate 5-6 V supply capable of handling high transient and stall current. The Pico and servo supply grounds must be common. The servo must not be powered from a GPIO pin or the Pico 3V3 rail.
+The firmware controls only the signal line. The MG995 must be powered from a separate 5-6 V supply capable of handling high transient and stall current. The Pico and servo supply grounds must be common. The servo must not be powered from a GPIO pin or the Pico 3V3 rail. The first signal-connected movement should be run with current protection and a mechanically safe load state.
 
 Reference material used for this design:
 
@@ -54,7 +54,7 @@ The servo movement test must not run on normal boots. Add a Cargo feature:
 
 ```toml
 [features]
-servo-bringup = []
+servo-bringup = ["embassy-rp/unstable-pac"]
 ```
 
 `main.rs` only claims the servo PWM peripherals and runs the test sequence when both conditions are true:
@@ -73,7 +73,7 @@ cargo run --target thumbv6m-none-eabi --features servo-bringup
 
 GPIO16 maps to PWM slice 0 channel A on RP2040. This slice is not currently used by the Wi-Fi PIO/SPI setup, RTC, or debug path.
 
-Use the RP2040 system clock assumption used by `embassy-rp` defaults: 125 MHz. Configure PWM with:
+Use the RP2040 system clock assumption used by `embassy-rp` defaults: 125 MHz. The ARM driver must check `embassy_rp::clocks::clk_sys_freq()` before enabling PWM and fail early unless it is `125_000_000`. Configure PWM with:
 
 - `phase_correct = false`
 - `divider = 50`
@@ -107,17 +107,17 @@ Add `src/servo.rs`.
 The module has two responsibilities:
 
 - pure PWM math, compiled and tested on host
-- ARM-only hardware driver around `embassy_rp::pwm::Pwm`
+- ARM-only, `servo-bringup` feature-gated hardware driver around `embassy_rp::pwm::Pwm`
 
 The hardware API should stay small:
 
 ```rust
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 pub struct Servo<'d> {
     pwm: embassy_rp::pwm::Pwm<'d>,
 }
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
 impl<'d> Servo<'d> {
     pub fn new_gpio16(
         slice: embassy_rp::peripherals::PWM_SLICE0,
@@ -134,6 +134,8 @@ impl<'d> Servo<'d> {
         target_hold_ms: u32,
         neutral_settle_ms: u32,
     );
+
+    pub fn deactivate(self);
 }
 ```
 
@@ -151,18 +153,20 @@ When `servo-bringup` is enabled:
 4. It commands the target pulse from `CONFIG.servo.target_pulse_us`.
 5. It waits `CONFIG.servo.movement_duration_ms`.
 6. It returns to neutral.
-7. It holds neutral for `500 ms` before the local `Servo` value is dropped.
-8. It continues normal firmware operation.
+7. It holds neutral for `500 ms`.
+8. It deactivates the servo signal by leaving GPIO16 as a defined output-low.
+9. It continues normal firmware operation.
 
 The bring-up motion should happen after peripheral initialization and before entering the main RTC/alarm event loop. Wi-Fi can still be spawned before or after the servo test, but the servo test must not depend on Wi-Fi or NTP.
 
 ## Error Handling
 
-The initial configured pulses are static and validated by tests. The hardware path should reject pulse widths outside the conservative servo range before calculating PWM compare values. For this slice, static config validation is enough:
+The initial configured pulses are static and validated by tests. The feature-enabled ARM path must also validate the bring-up configuration before PWM is enabled. The hardware path should reject pulse widths outside the absolute servo sanity envelope before calculating PWM compare values, and the bring-up configuration must stay inside the narrower first-run envelope:
 
-- neutral pulse must be in `500..=2500 us`
-- target pulse must be in `500..=2500 us`
-- hold duration must be greater than 0
+- neutral pulse must be in the bring-up range `1000..=2000 us`
+- target pulse must be in the bring-up range `1000..=2000 us`
+- hold duration must be in `1..=2000 ms`
+- ARM PWM setup must verify the system clock is `125_000_000 Hz`
 
 Because the bring-up feature is deliberately enabled by the operator, a bad static configuration should fail tests or panic early rather than silently drive an unknown pulse.
 
@@ -170,7 +174,8 @@ Because the bring-up feature is deliberately enabled by the operator, a bad stat
 
 Host tests:
 
-- configured servo pulse values are in `500..=2500 us`
+- configured servo pulse values are in the bring-up range `1000..=2000 us`
+- configured servo hold duration is in `1..=2000 ms`
 - `1500 us` converts to compare value `3750`
 - `2000 us` converts to compare value `5000`
 - pulse below `500 us` is rejected
@@ -182,6 +187,7 @@ Host commands:
 cargo fmt --check
 cargo test
 cargo clippy --all-targets -- -D warnings
+cargo clippy --target thumbv6m-none-eabi --features servo-bringup -- -D warnings
 ```
 
 ARM build commands:
@@ -203,7 +209,8 @@ Safe hardware verification sequence:
 2. Keep the MG995 signal wire disconnected.
 3. Run the feature-enabled firmware and measure GPIO16 with a scope or logic analyzer.
 4. Confirm 50 Hz PWM, about 1.5 ms neutral pulse, and about 2.0 ms target pulse.
-5. Stop firmware, connect the MG995 signal wire to GPIO16, and rerun the feature-enabled firmware.
+5. Stop firmware, connect the MG995 signal wire to GPIO16 with the servo mechanically safe and current protected, and rerun the feature-enabled firmware.
+6. After the run, power down the servo supply or disconnect the signal before changing the mechanical setup.
 
 Expected hardware result:
 
@@ -211,7 +218,7 @@ Expected hardware result:
 - signal on GPIO16 is a 50 Hz PWM waveform
 - neutral pulse is approximately 1.5 ms
 - target pulse is approximately 2.0 ms
-- the servo starts from neutral, moves once to the target position, and returns to neutral
+- the servo starts from neutral, moves once to the target position, returns to neutral, and then GPIO16 is left output-low
 - subsequent boots without `--features servo-bringup` do not run the motion test
 
 ## Following Slice

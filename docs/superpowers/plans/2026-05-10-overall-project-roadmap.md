@@ -23,9 +23,8 @@ Build embedded Rust firmware for a Raspberry Pi Pico WH that:
 
 The project has a working timekeeping and network-time foundation. The firmware can boot on RP2040, seed and run the RTC, schedule a daily RTC alarm, handle RTC alarm interrupts through the software alarm guard, bring up CYW43439 Wi-Fi, acquire DHCP, periodically sync NTP using multiple-server fallback, update the RTC from NTP UTC, and reschedule the next Europe/Berlin local alarm from corrected time.
 
-The remaining product path is mostly actuator work and robustness:
+The remaining product path is mostly actuator integration and robustness:
 
-- implement servo PWM output
 - connect fired alarm events to servo movement
 - decide whether alarm fire history must survive reboot
 - replace bring-up shortcuts with production boot and recovery behavior
@@ -229,30 +228,35 @@ ssid = "network"
 password = "password"
 ```
 
-## Next Slice: Servo PWM Bring-Up
+## Completed Slice: Servo PWM Bring-Up
 
-Goal:
+Implemented in:
 
-- prove the configured GPIO can drive a hobby servo with stable pulse widths before tying movement to alarm events
+- `src/servo.rs`
+- `src/config.rs`
+- `src/lib.rs`
+- `src/main.rs`
+- `Cargo.toml`
 
-Expected implementation shape:
+Features:
 
-- add a focused ARM-only servo module, likely `src/servo.rs`
-- configure PWM for the selected `CONFIG.servo.gpio_pin`
-- generate neutral and target pulse widths from `CONFIG.servo`
-- move to target for `CONFIG.servo.movement_duration_ms`
-- return to neutral
-- expose a small async API that can later consume alarm events
+- host-tested servo PWM pulse conversion
+- GPIO16 / PWM slice 0 channel A hardware driver for MG995 bring-up
+- 50 Hz / 20 ms PWM period
+- configured neutral and target pulse widths
+- bring-up pulse bounds of `1000..=2000 us`
+- bring-up target hold cap of `2000 ms`
+- opt-in `servo-bringup` Cargo feature
+- feature-enabled one-shot movement sequence with neutral pre-hold, target hold, and neutral post-hold
+- ARM 125 MHz runtime clock check before PWM setup
+- inactive output-low GPIO16 state after the bring-up sequence
 
-Keep this separate from alarm integration. Servo code should not decide whether it is time to move the blinds; it should only perform a requested movement.
+Current limitation:
 
-Verification:
+- servo motion is not connected to daily alarm events yet
+- hardware verification remains pending unless recorded in the servo bring-up plan
 
-- host checks should keep passing
-- ARM build should pass with credentials present
-- hardware run should confirm pulse widths by logs, measurement, or observed servo movement
-
-## Following Slice: Alarm-to-Servo Integration
+## Next Slice: Alarm-to-Servo Integration
 
 Goal:
 

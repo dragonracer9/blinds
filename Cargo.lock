@@ -105,6 +105,7 @@ dependencies = [
  "embassy-rp",
  "embassy-sync 0.6.2",
  "embassy-time",
+ "fixed",
  "panic-probe",
  "portable-atomic",
  "static_cell",
