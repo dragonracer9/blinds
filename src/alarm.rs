@@ -23,6 +23,10 @@ pub fn handle_alarm_event(
     })
 }
 
+pub fn should_actuate(decision: AlarmDecision) -> bool {
+    decision == AlarmDecision::Fire
+}
+
 pub fn should_check_alarm_after_ntp_correction(
     previous_utc: DateTime,
     corrected_utc: DateTime,
@@ -38,6 +42,16 @@ pub fn should_check_alarm_after_ntp_correction(
 mod tests {
     use crate::clock::{AlarmDecision, DailyAlarm, DateTime};
     use crate::timezone::LocalTimePolicy;
+
+    #[test]
+    fn fire_decision_requests_actuation() {
+        assert!(super::should_actuate(AlarmDecision::Fire));
+    }
+
+    #[test]
+    fn idle_decision_does_not_request_actuation() {
+        assert!(!super::should_actuate(AlarmDecision::Idle));
+    }
 
     #[test]
     fn alarm_event_fires_once_and_schedules_next_alarm() {
