@@ -2,7 +2,7 @@
 #![cfg_attr(target_arch = "arm", no_main)]
 
 #[cfg(target_arch = "arm")]
-use blinds::alarm::{handle_alarm_event, should_check_alarm_after_ntp_correction};
+use blinds::alarm::{handle_alarm_event, should_actuate, should_check_alarm_after_ntp_correction};
 #[cfg(target_arch = "arm")]
 use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime};
 #[cfg(target_arch = "arm")]
@@ -11,7 +11,10 @@ use blinds::config::CONFIG;
 use blinds::rtc_alarm;
 #[cfg(target_arch = "arm")]
 use blinds::rtc_clock::RtcClock;
-#[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
+#[cfg(all(
+    target_arch = "arm",
+    any(feature = "servo-bringup", feature = "alarm-servo")
+))]
 use blinds::servo::{NEUTRAL_SETTLE_MS, PWM_PERIOD_US, Servo, validate_bringup_sequence};
 #[cfg(target_arch = "arm")]
 use blinds::time_sync;
@@ -54,6 +57,38 @@ async fn main(spawner: Spawner) {
     let mut scheduled_alarm_utc = None;
 
     info!("blinds firmware boot");
+
+    #[cfg(all(target_arch = "arm", feature = "alarm-servo"))]
+    let mut alarm_servo = {
+        info!(
+            "alarm servo enabled gpio={=u8} period_us={=u32} neutral_us={=u16} target_us={=u16} hold_ms={=u32} neutral_settle_ms={=u32}",
+            CONFIG.servo.gpio_pin,
+            PWM_PERIOD_US,
+            CONFIG.servo.neutral_pulse_us,
+            CONFIG.servo.target_pulse_us,
+            CONFIG.servo.movement_duration_ms,
+            NEUTRAL_SETTLE_MS
+        );
+        validate_bringup_sequence(
+            CONFIG.servo.neutral_pulse_us,
+            CONFIG.servo.target_pulse_us,
+            CONFIG.servo.movement_duration_ms,
+        )
+        .expect("alarm servo config outside safety bounds");
+
+        let mut servo = Servo::new_gpio16(
+            peripherals.PWM_SLICE0,
+            peripherals.PIN_16,
+            CONFIG.servo.neutral_pulse_us,
+        );
+        embassy_time::Timer::after(embassy_time::Duration::from_millis(u64::from(
+            NEUTRAL_SETTLE_MS,
+        )))
+        .await;
+        servo.release_signal();
+        info!("alarm servo neutralized and released");
+        servo
+    };
 
     #[cfg(all(target_arch = "arm", feature = "servo-bringup"))]
     {
@@ -147,7 +182,13 @@ async fn main(spawner: Spawner) {
 
         match select(alarm_wait, time_sync::wait_ntp_utc()).await {
             Either::First(Ok(())) => {
-                if let Some(next_alarm) = process_rtc_alarm_event(&mut rtc, &mut alarm) {
+                #[cfg(feature = "alarm-servo")]
+                let processed =
+                    process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                #[cfg(not(feature = "alarm-servo"))]
+                let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+
+                if let Some(next_alarm) = processed {
                     scheduled_alarm_utc = Some(next_alarm);
                 }
             }
@@ -170,21 +211,43 @@ async fn main(spawner: Spawner) {
                 rtc_alarm::disable();
 
                 if rtc_alarm::try_take() {
-                    if let Some(next_alarm) = process_rtc_alarm_event(&mut rtc, &mut alarm) {
+                    #[cfg(feature = "alarm-servo")]
+                    let processed =
+                        process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                    #[cfg(not(feature = "alarm-servo"))]
+                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+
+                    if let Some(next_alarm) = processed {
                         scheduled_alarm_utc = Some(next_alarm);
                     }
                     rtc_alarm::disable();
                 }
 
                 if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
-                    process_rtc_alarm_event(&mut rtc, &mut alarm);
+                    #[cfg(feature = "alarm-servo")]
+                    let processed =
+                        process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                    #[cfg(not(feature = "alarm-servo"))]
+                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+
+                    if let Some(next_alarm) = processed {
+                        scheduled_alarm_utc = Some(next_alarm);
+                    }
                     rtc_alarm::disable();
                 }
 
                 rtc.clear_interrupt();
 
                 if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
-                    process_rtc_alarm_event(&mut rtc, &mut alarm);
+                    #[cfg(feature = "alarm-servo")]
+                    let processed =
+                        process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                    #[cfg(not(feature = "alarm-servo"))]
+                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+
+                    if let Some(next_alarm) = processed {
+                        scheduled_alarm_utc = Some(next_alarm);
+                    }
                     rtc_alarm::disable();
                 }
 
@@ -279,7 +342,11 @@ async fn main(spawner: Spawner) {
 }
 
 #[cfg(target_arch = "arm")]
-fn process_rtc_alarm_event(rtc: &mut RtcClock<'_>, alarm: &mut DailyAlarm) -> Option<DateTime> {
+async fn process_rtc_alarm_event(
+    rtc: &mut RtcClock<'_>,
+    alarm: &mut DailyAlarm,
+    #[cfg(feature = "alarm-servo")] servo: &mut Servo<'_>,
+) -> Option<DateTime> {
     info!("rtc alarm irq");
 
     rtc.clear_interrupt();
@@ -293,7 +360,7 @@ fn process_rtc_alarm_event(rtc: &mut RtcClock<'_>, alarm: &mut DailyAlarm) -> Op
             CONFIG.alarm.local_time_policy,
         ) {
             Some(event) => {
-                if event.decision == AlarmDecision::Fire {
+                if should_actuate(event.decision) {
                     info!(
                         "alarm fired utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
                         now.date.year,
@@ -303,6 +370,20 @@ fn process_rtc_alarm_event(rtc: &mut RtcClock<'_>, alarm: &mut DailyAlarm) -> Op
                         now.time.minute,
                         now.time.second
                     );
+
+                    #[cfg(feature = "alarm-servo")]
+                    {
+                        servo
+                            .move_once(
+                                CONFIG.servo.neutral_pulse_us,
+                                CONFIG.servo.target_pulse_us,
+                                CONFIG.servo.movement_duration_ms,
+                                NEUTRAL_SETTLE_MS,
+                            )
+                            .await;
+                        servo.release_signal();
+                        info!("alarm servo movement complete");
+                    }
                 }
 
                 match rtc.schedule_alarm_utc(event.next_alarm_utc) {

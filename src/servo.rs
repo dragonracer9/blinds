@@ -134,6 +134,15 @@ mod arm {
             Timer::after(Duration::from_millis(u64::from(neutral_settle_ms))).await;
         }
 
+        pub fn release_signal(&mut self) {
+            let mut config = PwmConfig::default();
+            config.divider = PWM_DIVIDER.to_fixed();
+            config.top = PWM_TOP;
+            config.compare_a = 0;
+            config.compare_b = 0;
+            self.pwm.set_config(&config);
+        }
+
         pub fn deactivate(self) {
             drop(self.pwm);
             set_gpio16_output_low();
