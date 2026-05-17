@@ -2,7 +2,7 @@
 #![cfg_attr(target_arch = "arm", no_main)]
 
 #[cfg(target_arch = "arm")]
-use blinds::alarm::handle_alarm_event;
+use blinds::alarm::{handle_alarm_event, should_check_alarm_after_ntp_correction};
 #[cfg(target_arch = "arm")]
 use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime};
 #[cfg(target_arch = "arm")]
@@ -153,6 +153,17 @@ async fn main(spawner: Spawner) {
 
                 rtc_alarm::reset();
 
+                let should_check_alarm = rtc
+                    .now_utc()
+                    .and_then(|previous_utc| {
+                        should_check_alarm_after_ntp_correction(
+                            previous_utc,
+                            utc,
+                            CONFIG.alarm.local_time_policy,
+                        )
+                    })
+                    .unwrap_or(false);
+
                 let Some(next_alarm) = next_alarm_utc_for_policy(
                     utc,
                     CONFIG.alarm.hour,
@@ -181,22 +192,24 @@ async fn main(spawner: Spawner) {
                                 scheduled_alarm_utc = Some(next_alarm);
                                 rtc_alarm::reset();
 
-                                let Some(decision) = alarm.check(utc) else {
-                                    error!("alarm check failed after ntp correction");
-                                    rtc_alarm::enable();
-                                    continue;
-                                };
+                                if should_check_alarm {
+                                    let Some(decision) = alarm.check(utc) else {
+                                        error!("alarm check failed after ntp correction");
+                                        rtc_alarm::enable();
+                                        continue;
+                                    };
 
-                                if decision == AlarmDecision::Fire {
-                                    info!(
-                                        "alarm fired after ntp correction utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                                        utc.date.year,
-                                        utc.date.month,
-                                        utc.date.day,
-                                        utc.time.hour,
-                                        utc.time.minute,
-                                        utc.time.second
-                                    );
+                                    if decision == AlarmDecision::Fire {
+                                        info!(
+                                            "alarm fired after ntp correction utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                            utc.date.year,
+                                            utc.date.month,
+                                            utc.date.day,
+                                            utc.time.hour,
+                                            utc.time.minute,
+                                            utc.time.second
+                                        );
+                                    }
                                 }
 
                                 info!(
