@@ -900,7 +900,7 @@ wifi joining
 wifi waiting link
 wifi link up
 wifi waiting dhcp
-wifi connected ip="Cidr { address: 192.168.1.77, prefix_len: 24 }" gateway="Some(192.168.1.1)"
+wifi connected ip="Cidr { address: <ip>, prefix_len: <prefix_len> }" gateway="Some(<gateway>)"
 rtc alarm irq
 alarm fired utc=2026-5-10 6:0:0
 rtc next alarm utc=2026-5-11 6:0:0
