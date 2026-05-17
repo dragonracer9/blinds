@@ -71,8 +71,8 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
     servo: ServoConfig {
         gpio_pin: 16,
         neutral_pulse_us: 1500,
-        target_pulse_us: 2000,
-        movement_duration_ms: 1000,
+        target_pulse_us: 1700,
+        movement_duration_ms: 500,
     },
     wifi: WifiConfig {
         credentials_source: CredentialsSource::NotConfigured,
