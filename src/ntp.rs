@@ -297,13 +297,10 @@ mod tests {
 }
 
 #[cfg(target_arch = "arm")]
-pub async fn sync_once(
-    stack: embassy_net::Stack<'_>,
-    server: &str,
-) -> Result<DateTime, NtpError> {
+pub async fn sync_once(stack: embassy_net::Stack<'_>, server: &str) -> Result<DateTime, NtpError> {
+    use embassy_net::IpEndpoint;
     use embassy_net::dns::DnsQueryType;
     use embassy_net::udp::{PacketMetadata, UdpSocket};
-    use embassy_net::IpEndpoint;
     use embassy_time::{Duration, Instant, Timer, with_timeout};
 
     defmt::info!("ntp resolving");
