@@ -4,7 +4,7 @@
 #[cfg(target_arch = "arm")]
 use blinds::alarm::handle_alarm_event;
 #[cfg(target_arch = "arm")]
-use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime, next_alarm_utc};
+use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime};
 #[cfg(target_arch = "arm")]
 use blinds::config::CONFIG;
 #[cfg(target_arch = "arm")]
@@ -13,6 +13,8 @@ use blinds::rtc_alarm;
 use blinds::rtc_clock::RtcClock;
 #[cfg(target_arch = "arm")]
 use blinds::time_sync;
+#[cfg(target_arch = "arm")]
+use blinds::timezone::next_alarm_utc_for_policy;
 #[cfg(target_arch = "arm")]
 use blinds::wifi::{self, WifiPeripherals};
 #[cfg(target_arch = "arm")]
@@ -44,7 +46,7 @@ async fn main(spawner: Spawner) {
     let mut alarm = DailyAlarm::new(
         CONFIG.alarm.hour,
         CONFIG.alarm.minute,
-        CONFIG.alarm.utc_offset_minutes,
+        CONFIG.alarm.local_time_policy,
     )
     .unwrap();
     let mut scheduled_alarm_utc = None;
@@ -65,11 +67,11 @@ async fn main(spawner: Spawner) {
             );
 
             if let Some(now) = rtc.now_utc() {
-                if let Some(next_alarm) = next_alarm_utc(
+                if let Some(next_alarm) = next_alarm_utc_for_policy(
                     now,
                     CONFIG.alarm.hour,
                     CONFIG.alarm.minute,
-                    CONFIG.alarm.utc_offset_minutes,
+                    CONFIG.alarm.local_time_policy,
                 ) {
                     match rtc.schedule_alarm_utc(next_alarm) {
                         Ok(()) => {
@@ -137,17 +139,6 @@ async fn main(spawner: Spawner) {
                     rtc_alarm::disable();
                 }
 
-                let Some(next_alarm) = next_alarm_utc(
-                    utc,
-                    CONFIG.alarm.hour,
-                    CONFIG.alarm.minute,
-                    CONFIG.alarm.utc_offset_minutes,
-                ) else {
-                    error!("rtc next alarm calculation failed");
-                    rtc_alarm::enable();
-                    continue;
-                };
-
                 if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
                     process_rtc_alarm_event(&mut rtc, &mut alarm);
                     rtc_alarm::disable();
@@ -161,6 +152,17 @@ async fn main(spawner: Spawner) {
                 }
 
                 rtc_alarm::reset();
+
+                let Some(next_alarm) = next_alarm_utc_for_policy(
+                    utc,
+                    CONFIG.alarm.hour,
+                    CONFIG.alarm.minute,
+                    CONFIG.alarm.local_time_policy,
+                ) else {
+                    error!("rtc next alarm calculation failed");
+                    rtc_alarm::enable();
+                    continue;
+                };
 
                 match rtc.try_set_utc(utc) {
                     Ok(()) => {
@@ -178,6 +180,24 @@ async fn main(spawner: Spawner) {
                             Ok(()) => {
                                 scheduled_alarm_utc = Some(next_alarm);
                                 rtc_alarm::reset();
+
+                                let Some(decision) = alarm.check(utc) else {
+                                    error!("alarm check failed after ntp correction");
+                                    rtc_alarm::enable();
+                                    continue;
+                                };
+
+                                if decision == AlarmDecision::Fire {
+                                    info!(
+                                        "alarm fired after ntp correction utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                        utc.date.year,
+                                        utc.date.month,
+                                        utc.date.day,
+                                        utc.time.hour,
+                                        utc.time.minute,
+                                        utc.time.second
+                                    );
+                                }
 
                                 info!(
                                     "rtc next alarm utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
@@ -220,7 +240,7 @@ fn process_rtc_alarm_event(rtc: &mut RtcClock<'_>, alarm: &mut DailyAlarm) -> Op
             now,
             CONFIG.alarm.hour,
             CONFIG.alarm.minute,
-            CONFIG.alarm.utc_offset_minutes,
+            CONFIG.alarm.local_time_policy,
         ) {
             Some(event) => {
                 if event.decision == AlarmDecision::Fire {

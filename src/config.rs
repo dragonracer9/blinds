@@ -1,3 +1,5 @@
+use crate::timezone::LocalTimePolicy;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FirmwareConfig {
     pub alarm: AlarmConfig,
@@ -11,7 +13,7 @@ pub struct FirmwareConfig {
 pub struct AlarmConfig {
     pub hour: u8,
     pub minute: u8,
-    pub utc_offset_minutes: i16,
+    pub local_time_policy: LocalTimePolicy,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +60,7 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
     alarm: AlarmConfig {
         hour: 6,
         minute: 0,
-        utc_offset_minutes: 0,
+        local_time_policy: LocalTimePolicy::EuropeBerlin,
     },
     rtc: RtcConfig {
         debug_status_log_interval_secs: 1,
@@ -81,6 +83,8 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
 
 #[cfg(test)]
 mod tests {
+    use crate::timezone::LocalTimePolicy;
+
     use super::{CONFIG, CredentialsSource, FirmwareConfig};
 
     fn config() -> FirmwareConfig {
@@ -93,6 +97,10 @@ mod tests {
 
         assert!(config.alarm.hour < 24);
         assert!(config.alarm.minute < 60);
+        assert_eq!(
+            config.alarm.local_time_policy,
+            LocalTimePolicy::EuropeBerlin
+        );
     }
 
     #[test]
