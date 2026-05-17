@@ -21,11 +21,10 @@ Build embedded Rust firmware for a Raspberry Pi Pico WH that:
 
 ## Current Position
 
-The project has a working timekeeping and network-time foundation. The firmware can boot on RP2040, seed and run the RTC, schedule a daily RTC alarm, handle RTC alarm interrupts through the software alarm guard, bring up CYW43439 Wi-Fi, acquire DHCP, periodically sync NTP using multiple-server fallback, update the RTC from NTP UTC, and reschedule the next Europe/Berlin local alarm from corrected time.
+The project has a working timekeeping, network-time, and alarm-actuation foundation. The firmware can boot on RP2040, seed and run the RTC, schedule a daily RTC alarm, handle RTC alarm interrupts through the software alarm guard, bring up CYW43439 Wi-Fi, acquire DHCP, periodically sync NTP using multiple-server fallback, update the RTC from NTP UTC, reschedule the next Europe/Berlin local alarm from corrected time, and optionally actuate the configured servo once when the software alarm decision fires.
 
-The remaining product path is mostly actuator integration and robustness:
+The remaining product path is mostly production policy and robustness:
 
-- connect fired alarm events to servo movement
 - decide whether alarm fire history must survive reboot
 - replace bring-up shortcuts with production boot and recovery behavior
 
@@ -253,30 +252,32 @@ Features:
 
 Current limitation:
 
-- servo motion is not connected to daily alarm events yet
 - hardware verification remains pending unless recorded in the servo bring-up plan
 
-## Next Slice: Alarm-to-Servo Integration
+## Completed Slice: Alarm-to-Servo Integration
 
-Goal:
+Implemented in:
 
-- connect a fired daily alarm to one servo movement
+- `src/alarm.rs`
+- `src/servo.rs`
+- `src/main.rs`
+- `Cargo.toml`
 
-Expected flow:
+Features:
 
-```text
-RTC alarm IRQ
-  -> async alarm handling in main task
-  -> DailyAlarm::check
-  -> AlarmDecision::Fire
-  -> publish or call servo movement
-```
+- `alarm-servo` Cargo feature for alarm-driven movement
+- compile-time conflict with `servo-bringup`
+- boot neutraling followed by low-signal release
+- alarm fire decisions mapped to one configured servo movement
+- NTP correction catch-up fire decisions mapped to the same servo movement
+- servo signal released low between active movement windows
+- normal builds keep log-only alarm behavior
 
-Important boundary:
+Current limitations:
 
-- `DailyAlarm` remains the authority for whether an alarm fires
-- servo code consumes a movement request
-- servo code must not own time decisions or alarm policy
+- last-fired alarm state is still RAM-only
+- production boot policy for untrusted RTC time remains deferred
+- hardware verification should be recorded in the alarm-servo plan
 
 ## Later Slices
 

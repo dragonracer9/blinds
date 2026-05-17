@@ -4,7 +4,9 @@
 
 **Goal:** Move the configured servo once whenever the software daily alarm decision is `AlarmDecision::Fire`.
 
-**Architecture:** Keep alarm authority in `DailyAlarm` and `handle_alarm_event(...)`; add a tiny host-tested decision helper that says whether an alarm event should actuate. Reuse the existing ARM servo driver under a new `alarm-servo` feature, initialize the servo once at boot, and call `move_once(...)` only on fire decisions.
+**Architecture:** Keep alarm authority in `DailyAlarm` and `handle_alarm_event(...)`; add a tiny host-tested decision helper that says whether an alarm event should actuate. Reuse the existing ARM servo driver under a new `alarm-servo` feature, command neutral once at boot, release the signal low between active events, and call `move_once(...)` only on fire decisions.
+
+**Mechanical assumption:** The servo is a button pusher, not a load-bearing blind-position actuator. The configured neutral pulse is the expected "not pressing the button" position, so brief neutraling on `alarm-servo` boot is intentional. No holding torque is required while the servo is inactive, so releasing GPIO16 low between active movement windows is acceptable for this hardware setup.
 
 **Tech Stack:** Rust 2024, no-std firmware on RP2040, Embassy executor, Embassy RP PWM, host `cargo test`, ARM `cargo build`/`cargo clippy`, probe-rs hardware run.
 
@@ -13,7 +15,7 @@
 ## File Map
 
 - Modify `Cargo.toml`: add `alarm-servo` feature and reject `alarm-servo` plus `servo-bringup` together.
-- Modify `src/servo.rs`: compile the ARM servo driver for either `servo-bringup` or `alarm-servo`.
+- Modify `src/servo.rs`: compile the ARM servo driver for either `servo-bringup` or `alarm-servo`, and add a non-consuming low-signal release primitive.
 - Modify `src/alarm.rs`: add a host-tested `should_actuate(...)` helper for the alarm decision boundary.
 - Modify `src/main.rs`: initialize the servo under `alarm-servo`, run movement when alarm decisions fire, and keep existing log-only behavior without the feature.
 - Modify `docs/superpowers/plans/2026-05-10-overall-project-roadmap.md`: update current position after implementation.
@@ -147,6 +149,7 @@ git commit -m "feat: gate alarm servo driver"
 ## Task 3: Wire Servo Movement To Alarm Fire Events
 
 **Files:**
+- Modify: `src/servo.rs`
 - Modify: `src/main.rs`
 
 - [ ] **Step 1: Import the alarm actuation helper**
@@ -179,7 +182,24 @@ with:
 use blinds::servo::{NEUTRAL_SETTLE_MS, PWM_PERIOD_US, Servo, validate_bringup_sequence};
 ```
 
-- [ ] **Step 3: Initialize the alarm servo at boot**
+- [ ] **Step 3: Add a non-consuming servo signal release**
+
+In `src/servo.rs`, add an ARM-only method on `Servo`:
+
+```rust
+pub fn release_signal(&mut self) {
+    let mut config = PwmConfig::default();
+    config.divider = PWM_DIVIDER.to_fixed();
+    config.top = PWM_TOP;
+    config.compare_a = 0;
+    config.compare_b = 0;
+    self.pwm.set_config(&config);
+}
+```
+
+Keep `deactivate(self)` for `servo-bringup`. `release_signal(...)` is for alarm mode, where `main.rs` should retain ownership of the PWM slice and pin across the main loop while leaving GPIO16 low between active movement windows.
+
+- [ ] **Step 4: Initialize, neutral, and release the alarm servo at boot**
 
 Add this after `info!("blinds firmware boot");` and before the existing `servo-bringup` block:
 
@@ -202,15 +222,22 @@ let mut alarm_servo = {
     )
     .expect("alarm servo config outside safety bounds");
 
-    Servo::new_gpio16(
+    let mut servo = Servo::new_gpio16(
         peripherals.PWM_SLICE0,
         peripherals.PIN_16,
         CONFIG.servo.neutral_pulse_us,
-    )
+    );
+    embassy_time::Timer::after(embassy_time::Duration::from_millis(u64::from(
+        NEUTRAL_SETTLE_MS,
+    )))
+    .await;
+    servo.release_signal();
+    info!("alarm servo neutralized and released");
+    servo
 };
 ```
 
-- [ ] **Step 4: Update the RTC alarm processing function signature**
+- [ ] **Step 5: Update the RTC alarm processing function signature**
 
 Change `process_rtc_alarm_event(...)` from:
 
@@ -228,7 +255,7 @@ async fn process_rtc_alarm_event(
 ) -> Option<DateTime> {
 ```
 
-- [ ] **Step 5: Run servo movement on fire decisions**
+- [ ] **Step 6: Run servo movement on fire decisions**
 
 Inside `process_rtc_alarm_event(...)`, replace:
 
@@ -270,12 +297,13 @@ if should_actuate(event.decision) {
                 NEUTRAL_SETTLE_MS,
             )
             .await;
+        servo.release_signal();
         info!("alarm servo movement complete");
     }
 }
 ```
 
-- [ ] **Step 6: Await RTC alarm event calls**
+- [ ] **Step 7: Await RTC alarm event calls**
 
 Update each call to `process_rtc_alarm_event(&mut rtc, &mut alarm)` in `src/main.rs`.
 
@@ -304,7 +332,7 @@ if let Some(next_alarm) = processed {
 }
 ```
 
-- [ ] **Step 7: Run host checks**
+- [ ] **Step 8: Run host checks**
 
 Run:
 
@@ -316,7 +344,7 @@ cargo clippy --all-targets -- -D warnings
 
 Expected: all host checks pass.
 
-- [ ] **Step 8: Run ARM alarm-servo build**
+- [ ] **Step 9: Run ARM alarm-servo build**
 
 Run:
 
@@ -327,10 +355,10 @@ cargo clippy --target thumbv6m-none-eabi --features alarm-servo -- -D warnings
 
 Expected: feature-enabled firmware builds and clippy passes.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 10: Commit**
 
 ```bash
-git add src/main.rs
+git add src/servo.rs src/main.rs
 git commit -m "feat: move servo on alarm fire"
 ```
 
@@ -381,12 +409,21 @@ if should_actuate(decision) {
                 NEUTRAL_SETTLE_MS,
             )
             .await;
+        alarm_servo.release_signal();
         info!("alarm servo movement complete after ntp correction");
     }
 }
 ```
 
-- [ ] **Step 2: Run focused alarm tests**
+- [ ] **Step 2: Remove the now-unused direct alarm decision import**
+
+After both direct `AlarmDecision::Fire` checks have been replaced with `should_actuate(...)`, remove `AlarmDecision` from the ARM clock import in `src/main.rs`:
+
+```rust
+use blinds::clock::{Clock, DailyAlarm, DateTime};
+```
+
+- [ ] **Step 3: Run focused alarm tests**
 
 Run:
 
@@ -396,7 +433,7 @@ cargo test alarm
 
 Expected: alarm tests pass.
 
-- [ ] **Step 3: Run full verification**
+- [ ] **Step 4: Run full verification**
 
 Run:
 
@@ -410,7 +447,7 @@ cargo clippy --target thumbv6m-none-eabi --features alarm-servo -- -D warnings
 
 Expected: all checks pass.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add src/main.rs
@@ -441,8 +478,10 @@ Features:
 
 - `alarm-servo` Cargo feature for alarm-driven movement
 - compile-time conflict with `servo-bringup`
+- boot neutraling followed by low-signal release
 - alarm fire decisions mapped to one configured servo movement
 - NTP correction catch-up fire decisions mapped to the same servo movement
+- servo signal released low between active movement windows
 - normal builds keep log-only alarm behavior
 
 Current limitations:
@@ -461,7 +500,8 @@ Append this section to `docs/superpowers/plans/2026-05-17-alarm-servo-integratio
 
 - Status: Not run yet. This plan was written before implementation.
 - Required command: `cargo run --target thumbv6m-none-eabi --features alarm-servo`
-- Required evidence: boot log with `alarm servo enabled`, one alarm-approved servo movement, `alarm servo movement complete`, and next RTC alarm scheduling log.
+- Required setup: use a temporary deterministic alarm-test seed or equivalent documented trigger so `DailyAlarm` reaches `AlarmDecision::Fire` during the test run.
+- Required evidence: boot log with `alarm servo enabled`, boot neutraling followed by low signal, one alarm-approved servo movement, `alarm servo movement complete`, low signal after movement, and next RTC alarm scheduling log.
 ```
 
 After running the hardware test, replace the section with the concrete date, command, result, and observed log evidence.
@@ -484,6 +524,13 @@ git add docs/superpowers/plans/2026-05-10-overall-project-roadmap.md docs/superp
 git commit -m "docs: record alarm servo integration"
 ```
 
+## Hardware Verification
+
+- Status: Not run yet. This plan was written before implementation.
+- Required command: `cargo run --target thumbv6m-none-eabi --features alarm-servo`
+- Required setup: use a temporary deterministic alarm-test seed or equivalent documented trigger so `DailyAlarm` reaches `AlarmDecision::Fire` during the test run.
+- Required evidence: boot log with `alarm servo enabled`, boot neutraling followed by low signal, one alarm-approved servo movement, `alarm servo movement complete`, low signal after movement, and next RTC alarm scheduling log.
+
 ## Hardware Verification Procedure
 
 Use this after the implementation passes host and ARM checks:
@@ -492,11 +539,23 @@ Use this after the implementation passes host and ARM checks:
 cargo run --target thumbv6m-none-eabi --features alarm-servo
 ```
 
+Before running hardware, use a temporary deterministic alarm-test seed or equivalent documented trigger so an alarm fire occurs during the run. Do not leave that temporary test seed in production code.
+
+Electrical and mechanical safety requirements:
+
+- Power the MG995 from a separate 5-6 V supply with suitable transient/stall-current capacity.
+- Connect Pico ground and servo supply ground together.
+- Do not power the servo from a GPIO pin or the Pico 3V3 rail.
+- First run with the servo signal disconnected and confirm GPIO16 on a scope or logic analyzer.
+- Confirm boot neutral pulse, low signal after boot release, alarm movement pulses, and low signal after movement.
+- Connect the signal only when the blind linkage is mechanically safe and current protected.
+
 Expected behavior:
 
 - Boot log includes `alarm servo enabled`.
-- GPIO16 outputs the neutral servo pulse while waiting.
+- GPIO16 outputs the neutral servo pulse at boot, then is released low while waiting.
 - No servo movement occurs from Wi-Fi, DHCP, NTP sync, or RTC status logs.
 - When a software-approved alarm fire occurs, the servo moves once to the configured target and returns to neutral.
 - The firmware logs `alarm servo movement complete`.
+- GPIO16 is released low after the movement.
 - The next RTC alarm is scheduled after the alarm event.
