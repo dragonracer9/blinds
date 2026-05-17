@@ -9,7 +9,7 @@ use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{DMA_CH0, PIN_23, PIN_24, PIN_25, PIN_29, PIO0};
 use embassy_rp::pio::{InterruptHandler, Pio};
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 use static_cell::StaticCell;
 
 bind_interrupts!(struct Irqs {
@@ -19,6 +19,7 @@ bind_interrupts!(struct Irqs {
 include!(concat!(env!("OUT_DIR"), "/wifi_credentials.rs"));
 
 const JOIN_RETRY_DELAY: Duration = Duration::from_secs(5);
+const DHCP_CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 
 static WIFI_STATE: StaticCell<cyw43::State> = StaticCell::new();
 static NET_RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
@@ -86,25 +87,37 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
     spawner.spawn(net_task(runner)).unwrap();
 
     loop {
-        info!("wifi joining");
-        let mut options = JoinOptions::new(WIFI_PASSWORD.as_bytes());
-        options.auth = JoinAuth::Wpa2;
+        loop {
+            info!("wifi joining");
+            let mut options = JoinOptions::new(WIFI_PASSWORD.as_bytes());
+            options.auth = JoinAuth::Wpa2;
 
-        match control.join(WIFI_SSID, options).await {
+            match control.join(WIFI_SSID, options).await {
+                Ok(()) => break,
+                Err(err) => {
+                    warn!("wifi join failed status={=u32}", err.status);
+                    Timer::after(JOIN_RETRY_DELAY).await;
+                }
+            }
+        }
+
+        info!("wifi waiting link");
+        stack.wait_link_up().await;
+        info!("wifi link up");
+
+        info!("wifi waiting dhcp");
+        match with_timeout(DHCP_CONFIG_TIMEOUT, stack.wait_config_up()).await {
             Ok(()) => break,
-            Err(err) => {
-                warn!("wifi join failed status={=u32}", err.status);
+            Err(_) => {
+                warn!(
+                    "wifi dhcp timed out link_up={:?}; rejoining",
+                    stack.is_link_up()
+                );
+                control.leave().await;
                 Timer::after(JOIN_RETRY_DELAY).await;
             }
         }
     }
-
-    info!("wifi waiting link");
-    stack.wait_link_up().await;
-    info!("wifi link up");
-
-    info!("wifi waiting dhcp");
-    stack.wait_config_up().await;
 
     if let Some(config) = stack.config_v4() {
         info!(
