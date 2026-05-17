@@ -4,7 +4,7 @@
 #[cfg(target_arch = "arm")]
 use blinds::alarm::{handle_alarm_event, should_actuate, should_check_alarm_after_ntp_correction};
 #[cfg(target_arch = "arm")]
-use blinds::clock::{AlarmDecision, Clock, DailyAlarm, DateTime};
+use blinds::clock::{Clock, DailyAlarm, DateTime};
 #[cfg(target_arch = "arm")]
 use blinds::config::CONFIG;
 #[cfg(target_arch = "arm")]
@@ -299,7 +299,7 @@ async fn main(spawner: Spawner) {
                                         continue;
                                     };
 
-                                    if decision == AlarmDecision::Fire {
+                                    if should_actuate(decision) {
                                         info!(
                                             "alarm fired after ntp correction utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
                                             utc.date.year,
@@ -309,6 +309,22 @@ async fn main(spawner: Spawner) {
                                             utc.time.minute,
                                             utc.time.second
                                         );
+
+                                        #[cfg(feature = "alarm-servo")]
+                                        {
+                                            alarm_servo
+                                                .move_once(
+                                                    CONFIG.servo.neutral_pulse_us,
+                                                    CONFIG.servo.target_pulse_us,
+                                                    CONFIG.servo.movement_duration_ms,
+                                                    NEUTRAL_SETTLE_MS,
+                                                )
+                                                .await;
+                                            alarm_servo.release_signal();
+                                            info!(
+                                                "alarm servo movement complete after ntp correction"
+                                            );
+                                        }
                                     }
                                 }
 
