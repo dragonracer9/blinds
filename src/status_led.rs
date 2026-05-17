@@ -1,14 +1,14 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlinkPattern {
     WifiConnected,
-    FirstNtpSync,
+    NtpSync,
 }
 
 impl BlinkPattern {
     pub const fn blink_count(self) -> u8 {
         match self {
             Self::WifiConnected => 2,
-            Self::FirstNtpSync => 3,
+            Self::NtpSync => 3,
         }
     }
 }
@@ -23,7 +23,7 @@ mod tests {
     }
 
     #[test]
-    fn first_ntp_sync_uses_triple_blink() {
-        assert_eq!(BlinkPattern::FirstNtpSync.blink_count(), 3);
+    fn ntp_sync_uses_triple_blink() {
+        assert_eq!(BlinkPattern::NtpSync.blink_count(), 3);
     }
 }

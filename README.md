@@ -87,7 +87,7 @@ Without `BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE=1`, builds with `alarm-servo-test-fi
 - The alarm is configured for 06:00 Europe/Berlin local time, including daylight-saving transitions.
 - The software alarm guard fires at most once per local day while firmware state is retained.
 - The servo is treated as a button pusher: with `alarm-servo`, it does a small boot preflight around neutral, releases the signal low between active windows, and moves once per alarm fire.
-- The onboard LED double-blinks after Wi-Fi/DHCP connects and triple-blinks after the first successful NTP sync.
+- The onboard LED double-blinks after Wi-Fi/DHCP connects and triple-blinks after each successful NTP sync.
 - Wi-Fi/NTP corrects RTC drift periodically. If networking is unavailable, the RTC alarm loop still runs from the last known RTC time.
 
 ## Known Caveats

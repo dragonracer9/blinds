@@ -133,7 +133,6 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
     }
     blink_status_led(&mut control, BlinkPattern::WifiConnected).await;
 
-    let mut first_ntp_sync_pending = true;
     loop {
         match ntp::sync_with_fallback(stack, CONFIG.ntp.servers).await {
             Ok(utc) => {
@@ -147,10 +146,7 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
                     utc.time.second
                 );
                 time_sync::signal_ntp_utc(utc);
-                if first_ntp_sync_pending {
-                    blink_status_led(&mut control, BlinkPattern::FirstNtpSync).await;
-                    first_ntp_sync_pending = false;
-                }
+                blink_status_led(&mut control, BlinkPattern::NtpSync).await;
                 Timer::after(Duration::from_secs(CONFIG.ntp.sync_interval_secs)).await;
             }
             Err(error) => {
