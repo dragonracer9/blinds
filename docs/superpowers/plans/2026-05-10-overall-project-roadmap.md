@@ -8,7 +8,7 @@ Build embedded Rust firmware for a Raspberry Pi Pico WH that:
 
 - keeps UTC time using the RP2040 RTC
 - corrects RTC drift over Wi-Fi/NTP
-- triggers a fixed-offset local alarm at 06:00 once per day
+- triggers a Europe/Berlin local alarm at 06:00 once per day
 - drives a servo through PWM to move blinds to a configured angle and back to neutral
 
 ## Current Hardware Target
@@ -21,7 +21,7 @@ Build embedded Rust firmware for a Raspberry Pi Pico WH that:
 
 ## Current Position
 
-The project has a working timekeeping and network-time foundation. The firmware can boot on RP2040, seed and run the RTC, schedule a daily RTC alarm, handle RTC alarm interrupts through the software alarm guard, bring up CYW43439 Wi-Fi, acquire DHCP, perform a one-shot NTP sync, update the RTC from NTP UTC, and reschedule the next alarm from corrected time.
+The project has a working timekeeping and network-time foundation. The firmware can boot on RP2040, seed and run the RTC, schedule a daily RTC alarm, handle RTC alarm interrupts through the software alarm guard, bring up CYW43439 Wi-Fi, acquire DHCP, periodically sync NTP using multiple-server fallback, update the RTC from NTP UTC, and reschedule the next Europe/Berlin local alarm from corrected time.
 
 The remaining product path is mostly actuator work and robustness:
 
@@ -42,10 +42,10 @@ Implemented in:
 Features:
 
 - `Date`, `Time`, `DateTime`
-- fixed UTC offset conversion
+- fixed UTC offset and Europe/Berlin local time conversion
 - `DailyAlarm`
 - `DailyAlarm::new_with_last_fired(...)`
-- once-per-fixed-offset-local-day guard
+- once-per-local-day guard
 - `next_alarm_utc`
 - `Clock` trait and host-test fake clock
 - host unit tests
@@ -111,21 +111,22 @@ Implemented in:
 
 Features:
 
-- alarm hour/minute and fixed UTC offset
+- alarm hour/minute and local time policy
 - RTC debug/release status log intervals
 - servo GPIO and pulse/movement settings
 - Wi-Fi credential source marker
-- NTP server and sync interval setting
+- NTP servers, sync interval, and retry interval settings
 
 Current values:
 
-- alarm: 06:00 at fixed UTC offset `0`
+- alarm: 06:00 Europe/Berlin local time
 - servo GPIO: `16`
 - neutral pulse: `1500 us`
 - target pulse: `2000 us`
 - movement duration: `1000 ms`
-- NTP server: `pool.ntp.org`
-- NTP sync interval: `30 minutes`, currently reserved for future periodic sync
+- NTP servers: `pool.ntp.org`, `time.google.com`, `time.cloudflare.com`
+- NTP sync interval: `24 hours`
+- NTP retry interval: `15 minutes`
 
 ### Wi-Fi Bring-Up
 
@@ -153,11 +154,12 @@ Current limitations:
 - reconnect policy after a successful connection drops is deferred
 - host builds/tests do not require credentials, but ARM firmware builds do
 
-### One-Shot NTP Sync
+### NTP Sync And Local Alarm Scheduling
 
 Implemented in:
 
 - `src/ntp.rs`
+- `src/timezone.rs`
 - `src/time_sync.rs`
 - `src/wifi.rs`
 - `src/main.rs`
@@ -171,18 +173,17 @@ Features:
 - UDP query to port 123
 - response endpoint validation
 - timeout/error mapping through `NtpError`
-- one-shot sync after Wi-Fi link and DHCP
+- multiple NTP server fallback
+- periodic NTP sync after successful DHCP
+- retry interval after failed sync attempts
 - `time_sync` signal from Wi-Fi/NTP task back to `main.rs`
 - RTC update and alarm reschedule owned by `main.rs`
 - preservation of queued or masked RTC alarm events during NTP correction
+- Europe/Berlin DST-aware alarm scheduling
 
 Current limitations:
 
-- only one NTP sync is attempted after initial DHCP
-- NTP failure logs a warning but does not retry
-- no multiple-server fallback
-- no slew/gradual correction
-- no time zone or daylight-saving support
+- RTC corrections are step-based rather than slewed; daily NTP sync bounds drift without a software clock-discipline layer.
 
 Hardware verification was recorded in `docs/superpowers/plans/2026-05-16-ntp-sync.md`:
 
@@ -203,7 +204,7 @@ cargo clippy --all-targets -- -D warnings
 Current host result:
 
 - `cargo fmt --check`: PASS
-- `cargo test`: PASS, 42 tests
+- `cargo test`: PASS, 59 tests
 - `cargo clippy --all-targets -- -D warnings`: PASS
 
 Embedded commands:
@@ -275,17 +276,6 @@ Important boundary:
 
 ## Later Slices
 
-### Periodic NTP Sync
-
-Use `CONFIG.ntp.sync_interval_secs` for repeated NTP sync after the first successful DHCP/NTP path.
-
-Needed behavior:
-
-- retry after NTP failure with backoff
-- re-sync after Wi-Fi reconnect
-- preserve the existing RTC alarm reschedule safety rules
-- avoid duplicate same-day alarm fires across forward or backward corrections
-
 ### Wi-Fi Reconnect Hardening
 
 Add post-connection recovery behavior:
@@ -329,9 +319,9 @@ Later hardening:
 ## Current Design Principles
 
 - RTC stores UTC.
-- Fixed local alarm time is computed as `UTC + fixed_offset_minutes`.
-- No daylight-saving handling.
-- Alarm fires at most once per fixed-offset local day while firmware state is retained.
+- Local alarm time is computed through the configured local time policy.
+- Europe/Berlin daylight-saving transitions are handled in alarm scheduling.
+- Alarm fires at most once per local day while firmware state is retained.
 - Hardware RTC alarm schedules wake/event timing.
 - Software `DailyAlarm` remains the authority for whether the blind action fires.
 - Servo action consumes an alarm event; it does not decide time/alarm policy.
@@ -343,6 +333,4 @@ Later hardening:
 - Should alarms be allowed before first NTP sync on a normal production boot?
 - Does `last_fired_local_day` need flash persistence?
 - What exact servo movement profile should represent "open blinds"?
-- Is fixed UTC offset sufficient long-term, or does the product need DST/time-zone behavior?
-- Should NTP use multiple servers or a configured primary/fallback list?
 - What should the reconnect and retry policy be after Wi-Fi drops?
