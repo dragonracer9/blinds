@@ -4,6 +4,14 @@ use std::path::Path;
 
 fn main() {
     println!("cargo:rerun-if-changed=.secrets/wifi.toml");
+    println!("cargo:rerun-if-env-changed=BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE");
+    println!("cargo:rustc-check-cfg=cfg(blinds_allow_alarm_servo_test_fire)");
+
+    if env::var_os("CARGO_FEATURE_ALARM_SERVO_TEST_FIRE").is_some()
+        && let Ok("1") = env::var("BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE").as_deref()
+    {
+        println!("cargo:rustc-cfg=blinds_allow_alarm_servo_test_fire");
+    }
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_arch != "arm" {
