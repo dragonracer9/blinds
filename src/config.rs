@@ -52,8 +52,9 @@ pub enum CredentialsSource {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NtpConfig {
-    pub server: &'static str,
+    pub servers: &'static [&'static str],
     pub sync_interval_secs: u64,
+    pub retry_interval_secs: u64,
 }
 
 pub const CONFIG: FirmwareConfig = FirmwareConfig {
@@ -76,8 +77,9 @@ pub const CONFIG: FirmwareConfig = FirmwareConfig {
         credentials_source: CredentialsSource::NotConfigured,
     },
     ntp: NtpConfig {
-        server: "pool.ntp.org",
-        sync_interval_secs: 30 * 60,
+        servers: &["pool.ntp.org", "time.google.com", "time.cloudflare.com"],
+        sync_interval_secs: 24 * 60 * 60,
+        retry_interval_secs: 15 * 60,
     },
 };
 
@@ -135,7 +137,9 @@ mod tests {
     fn ntp_config_is_valid() {
         let config = config();
 
-        assert!(!config.ntp.server.is_empty());
+        assert!(!config.ntp.servers.is_empty());
+        assert!(config.ntp.servers.iter().all(|server| !server.is_empty()));
         assert!(config.ntp.sync_interval_secs > 0);
+        assert!(config.ntp.retry_interval_secs > 0);
     }
 }

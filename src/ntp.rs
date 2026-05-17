@@ -7,6 +7,7 @@ pub const NTP_UNIX_EPOCH_OFFSET_SECS: u64 = 2_208_988_800;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(target_arch = "arm", derive(defmt::Format))]
 pub enum NtpError {
+    NoServers,
     Dns,
     NoIpv4Address,
     UdpBind,
@@ -16,6 +17,18 @@ pub enum NtpError {
     InvalidPacket,
     InvalidTimestamp,
     UnexpectedServer,
+}
+
+pub fn validate_servers(servers: &[&str]) -> Result<(), NtpError> {
+    if servers.is_empty() {
+        return Err(NtpError::NoServers);
+    }
+
+    if servers.iter().any(|server| server.is_empty()) {
+        return Err(NtpError::Dns);
+    }
+
+    Ok(())
 }
 
 pub fn build_request(nonce: [u8; NTP_TIMESTAMP_LEN]) -> Result<[u8; NTP_PACKET_LEN], NtpError> {
@@ -294,6 +307,57 @@ mod tests {
             Err(NtpError::InvalidTimestamp)
         );
     }
+
+    #[test]
+    fn validate_servers_rejects_empty_list() {
+        assert_eq!(validate_servers(&[]), Err(NtpError::NoServers));
+    }
+
+    #[test]
+    fn validate_servers_rejects_empty_server_name() {
+        assert_eq!(validate_servers(&["pool.ntp.org", ""]), Err(NtpError::Dns));
+    }
+
+    #[test]
+    fn validate_servers_accepts_non_empty_names() {
+        assert_eq!(
+            validate_servers(&["pool.ntp.org", "time.google.com"]),
+            Ok(())
+        );
+    }
+}
+
+#[cfg(target_arch = "arm")]
+const NTP_SERVER_ATTEMPT_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(15);
+
+#[cfg(target_arch = "arm")]
+pub async fn sync_with_fallback(
+    stack: embassy_net::Stack<'_>,
+    servers: &[&str],
+) -> Result<DateTime, NtpError> {
+    validate_servers(servers)?;
+
+    let mut last_error = NtpError::NoServers;
+    for server in servers {
+        match embassy_time::with_timeout(NTP_SERVER_ATTEMPT_TIMEOUT, sync_once(stack, server)).await
+        {
+            Ok(Ok(utc)) => return Ok(utc),
+            Ok(Err(error)) => {
+                defmt::warn!("ntp server sync failed server={} error={:?}", server, error);
+                last_error = error;
+            }
+            Err(_) => {
+                defmt::warn!(
+                    "ntp server sync timed out server={} error={:?}",
+                    server,
+                    NtpError::Timeout
+                );
+                last_error = NtpError::Timeout;
+            }
+        }
+    }
+
+    Err(last_error)
 }
 
 #[cfg(target_arch = "arm")]
@@ -327,7 +391,7 @@ pub async fn sync_once(stack: embassy_net::Stack<'_>, server: &str) -> Result<Da
         &mut tx_buffer,
     );
 
-    socket.bind(49_152).map_err(|_| NtpError::UdpBind)?;
+    socket.bind(0).map_err(|_| NtpError::UdpBind)?;
 
     let request_nonce = request_nonce_from_instant(Instant::now());
     let request = build_request(request_nonce)?;

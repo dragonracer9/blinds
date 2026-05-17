@@ -116,26 +116,26 @@ pub async fn run(spawner: Spawner, peripherals: WifiPeripherals) -> ! {
         info!("wifi connected");
     }
 
-    match ntp::sync_once(stack, CONFIG.ntp.server).await {
-        Ok(utc) => {
-            info!(
-                "ntp synced utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
-                utc.date.year,
-                utc.date.month,
-                utc.date.day,
-                utc.time.hour,
-                utc.time.minute,
-                utc.time.second
-            );
-            time_sync::signal_ntp_utc(utc);
-        }
-        Err(error) => {
-            warn!("ntp sync failed: {:?}", error);
-        }
-    }
-
     loop {
-        Timer::after(Duration::from_secs(60)).await;
+        match ntp::sync_with_fallback(stack, CONFIG.ntp.servers).await {
+            Ok(utc) => {
+                info!(
+                    "ntp synced utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                    utc.date.year,
+                    utc.date.month,
+                    utc.date.day,
+                    utc.time.hour,
+                    utc.time.minute,
+                    utc.time.second
+                );
+                time_sync::signal_ntp_utc(utc);
+                Timer::after(Duration::from_secs(CONFIG.ntp.sync_interval_secs)).await;
+            }
+            Err(error) => {
+                warn!("ntp sync failed: {:?}", error);
+                Timer::after(Duration::from_secs(CONFIG.ntp.retry_interval_secs)).await;
+            }
+        }
     }
 }
 
