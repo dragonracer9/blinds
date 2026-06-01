@@ -14,7 +14,7 @@ The firmware keeps UTC time in the RP2040 RTC, syncs time over Wi-Fi/NTP, schedu
 Current servo settings are in `src/config.rs`:
 
 - neutral pulse: `1500 us`
-- target pulse: `1700 us`
+- alarm target pulses: `1700 us` at 06:00 and `1300 us` at 07:30
 - movement duration: `500 ms`
 
 ## Wi-Fi Credentials
@@ -84,7 +84,8 @@ Without `BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE=1`, builds with `alarm-servo-test-fi
 ## Local Operating Notes
 
 - The RTC stores UTC.
-- Alarms are configured in `src/config.rs`. The default configuration has one 06:00 Europe/Berlin local alarm, including daylight-saving transitions.
+- Alarms are configured in `src/config.rs`. The default configuration has 06:00 and 07:30 Europe/Berlin local alarms, including daylight-saving transitions.
+- Each alarm has its own servo target pulse. The default 07:30 target is symmetrically opposite the 06:00 target around the neutral pulse.
 - The RTC hardware is programmed for the earliest pending configured alarm; after it fires, firmware checks all configured alarm instances and schedules the next earliest one.
 - Each software alarm guard fires at most once per local day while firmware state is retained.
 - The servo is treated as a button pusher: with `alarm-servo`, it does a small boot preflight around neutral, releases the signal low between active windows, and moves once per alarm fire.
