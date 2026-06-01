@@ -1,6 +1,8 @@
 #![cfg_attr(target_arch = "arm", no_std)]
 #![cfg_attr(target_arch = "arm", no_main)]
 
+#[cfg(all(target_arch = "arm", feature = "alarm-servo"))]
+use blinds::alarm::MultiAlarmEvent;
 #[cfg(target_arch = "arm")]
 use blinds::alarm::MultiAlarmSchedule;
 #[cfg(target_arch = "arm")]
@@ -57,20 +59,21 @@ async fn main(spawner: Spawner) {
     #[cfg(all(target_arch = "arm", feature = "alarm-servo"))]
     let mut alarm_servo = {
         info!(
-            "alarm servo enabled gpio={=u8} period_us={=u32} neutral_us={=u16} target_us={=u16} hold_ms={=u32} neutral_settle_ms={=u32}",
+            "alarm servo enabled gpio={=u8} period_us={=u32} neutral_us={=u16} hold_ms={=u32} neutral_settle_ms={=u32}",
             CONFIG.servo.gpio_pin,
             PWM_PERIOD_US,
             CONFIG.servo.neutral_pulse_us,
-            CONFIG.servo.target_pulse_us,
             CONFIG.servo.movement_duration_ms,
             NEUTRAL_SETTLE_MS
         );
-        validate_bringup_sequence(
-            CONFIG.servo.neutral_pulse_us,
-            CONFIG.servo.target_pulse_us,
-            CONFIG.servo.movement_duration_ms,
-        )
-        .expect("alarm servo config outside safety bounds");
+        for alarm in CONFIG.alarms {
+            validate_bringup_sequence(
+                CONFIG.servo.neutral_pulse_us,
+                alarm.target_pulse_us,
+                CONFIG.servo.movement_duration_ms,
+            )
+            .expect("alarm servo config outside safety bounds");
+        }
 
         let mut servo = Servo::new_gpio16(
             peripherals.PWM_SLICE0,
@@ -97,13 +100,13 @@ async fn main(spawner: Spawner) {
             CONFIG.servo.gpio_pin,
             PWM_PERIOD_US,
             CONFIG.servo.neutral_pulse_us,
-            CONFIG.servo.target_pulse_us,
+            CONFIG.alarms[0].target_pulse_us,
             CONFIG.servo.movement_duration_ms,
             NEUTRAL_SETTLE_MS
         );
         validate_bringup_sequence(
             CONFIG.servo.neutral_pulse_us,
-            CONFIG.servo.target_pulse_us,
+            CONFIG.alarms[0].target_pulse_us,
             CONFIG.servo.movement_duration_ms,
         )
         .expect("servo bring-up config outside safety bounds");
@@ -116,7 +119,7 @@ async fn main(spawner: Spawner) {
         servo
             .move_once(
                 CONFIG.servo.neutral_pulse_us,
-                CONFIG.servo.target_pulse_us,
+                CONFIG.alarms[0].target_pulse_us,
                 CONFIG.servo.movement_duration_ms,
                 NEUTRAL_SETTLE_MS,
             )
@@ -302,15 +305,8 @@ async fn main(spawner: Spawner) {
 
                                         #[cfg(feature = "alarm-servo")]
                                         {
-                                            alarm_servo
-                                                .move_once(
-                                                    CONFIG.servo.neutral_pulse_us,
-                                                    CONFIG.servo.target_pulse_us,
-                                                    CONFIG.servo.movement_duration_ms,
-                                                    NEUTRAL_SETTLE_MS,
-                                                )
+                                            move_servo_for_alarm_event(&event, &mut alarm_servo)
                                                 .await;
-                                            alarm_servo.release_signal();
                                             info!(
                                                 "alarm servo movement complete after ntp correction"
                                             );
@@ -374,15 +370,7 @@ async fn process_rtc_alarm_event<const N: usize>(
 
                     #[cfg(feature = "alarm-servo")]
                     {
-                        servo
-                            .move_once(
-                                CONFIG.servo.neutral_pulse_us,
-                                CONFIG.servo.target_pulse_us,
-                                CONFIG.servo.movement_duration_ms,
-                                NEUTRAL_SETTLE_MS,
-                            )
-                            .await;
-                        servo.release_signal();
+                        move_servo_for_alarm_event(&event, servo).await;
                         info!("alarm servo movement complete");
                     }
                 }
@@ -418,6 +406,24 @@ async fn process_rtc_alarm_event<const N: usize>(
         error!("rtc now unavailable");
         rtc_alarm::enable();
         None
+    }
+}
+
+#[cfg(all(target_arch = "arm", feature = "alarm-servo"))]
+async fn move_servo_for_alarm_event<const N: usize>(
+    event: &MultiAlarmEvent<N>,
+    servo: &mut Servo<'_>,
+) {
+    for target_pulse_us in event.fired_target_pulse_us.into_iter().flatten() {
+        servo
+            .move_once(
+                CONFIG.servo.neutral_pulse_us,
+                target_pulse_us,
+                CONFIG.servo.movement_duration_ms,
+                NEUTRAL_SETTLE_MS,
+            )
+            .await;
+        servo.release_signal();
     }
 }
 

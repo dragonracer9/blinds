@@ -15,6 +15,7 @@ pub struct AlarmConfig {
     pub hour: u8,
     pub minute: u8,
     pub local_time_policy: LocalTimePolicy,
+    pub target_pulse_us: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,7 +38,6 @@ impl RtcConfig {
 pub struct ServoConfig {
     pub gpio_pin: u8,
     pub neutral_pulse_us: u16,
-    pub target_pulse_us: u16,
     pub movement_duration_ms: u32,
 }
 
@@ -63,6 +63,7 @@ pub const CONFIG: FirmwareConfig<1> = FirmwareConfig {
         hour: 6,
         minute: 0,
         local_time_policy: LocalTimePolicy::EuropeBerlin,
+        target_pulse_us: 1700,
     }],
     rtc: RtcConfig {
         debug_status_log_interval_secs: 1,
@@ -71,7 +72,6 @@ pub const CONFIG: FirmwareConfig<1> = FirmwareConfig {
     servo: ServoConfig {
         gpio_pin: 16,
         neutral_pulse_us: 1500,
-        target_pulse_us: 1700,
         movement_duration_ms: 500,
     },
     wifi: WifiConfig {
@@ -134,6 +134,11 @@ mod tests {
             assert!(alarm.hour < 24);
             assert!(alarm.minute < 60);
             assert_eq!(alarm.local_time_policy, LocalTimePolicy::EuropeBerlin);
+            assert!(
+                (SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US)
+                    .contains(&alarm.target_pulse_us)
+            );
+            assert!(u32::from(alarm.target_pulse_us) < PWM_PERIOD_US);
         }
     }
 
@@ -155,12 +160,7 @@ mod tests {
             (SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US)
                 .contains(&config.servo.neutral_pulse_us)
         );
-        assert!(
-            (SERVO_BRINGUP_MIN_PULSE_US..=SERVO_BRINGUP_MAX_PULSE_US)
-                .contains(&config.servo.target_pulse_us)
-        );
         assert!(u32::from(config.servo.neutral_pulse_us) < PWM_PERIOD_US);
-        assert!(u32::from(config.servo.target_pulse_us) < PWM_PERIOD_US);
         assert!((1..=SERVO_BRINGUP_MAX_HOLD_MS).contains(&config.servo.movement_duration_ms));
         assert!(preflight_pulses(config.servo.neutral_pulse_us, SERVO_PREFLIGHT_DELTA_US).is_ok());
     }

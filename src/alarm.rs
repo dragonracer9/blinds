@@ -9,8 +9,9 @@ pub struct AlarmEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MultiAlarmEvent {
+pub struct MultiAlarmEvent<const N: usize> {
     pub fired_count: usize,
+    pub fired_target_pulse_us: [Option<u16>; N],
     pub next_alarm_utc: DateTime,
 }
 
@@ -54,17 +55,20 @@ impl<const N: usize> MultiAlarmSchedule<N> {
             .min()
     }
 
-    pub fn handle_alarm_event(&mut self, utc_now: DateTime) -> Option<MultiAlarmEvent> {
+    pub fn handle_alarm_event(&mut self, utc_now: DateTime) -> Option<MultiAlarmEvent<N>> {
         let mut fired_count = 0;
+        let mut fired_target_pulse_us = [None; N];
 
-        for alarm in self.alarms.iter_mut() {
+        for (index, alarm) in self.alarms.iter_mut().enumerate() {
             if should_actuate(alarm.alarm.check(utc_now)?) {
                 fired_count += 1;
+                fired_target_pulse_us[index] = Some(alarm.config.target_pulse_us);
             }
         }
 
         Some(MultiAlarmEvent {
             fired_count,
+            fired_target_pulse_us,
             next_alarm_utc: self.next_alarm_utc(utc_now)?,
         })
     }
@@ -166,11 +170,13 @@ mod tests {
                 hour: 6,
                 minute: 0,
                 local_time_policy: policy,
+                target_pulse_us: 1700,
             },
             AlarmConfig {
                 hour: 18,
                 minute: 0,
                 local_time_policy: policy,
+                target_pulse_us: 1300,
             },
         ])
         .unwrap();
@@ -186,6 +192,7 @@ mod tests {
             schedule.handle_alarm_event(first_fire),
             Some(super::MultiAlarmEvent {
                 fired_count: 1,
+                fired_target_pulse_us: [Some(1700), None],
                 next_alarm_utc: DateTime::new(2026, 5, 10, 18, 0, 0).unwrap(),
             })
         );
@@ -194,6 +201,7 @@ mod tests {
             schedule.handle_alarm_event(first_fire),
             Some(super::MultiAlarmEvent {
                 fired_count: 0,
+                fired_target_pulse_us: [None, None],
                 next_alarm_utc: DateTime::new(2026, 5, 10, 18, 0, 0).unwrap(),
             })
         );
@@ -205,9 +213,41 @@ mod tests {
             hour: 24,
             minute: 0,
             local_time_policy: LocalTimePolicy::FixedOffset { minutes: 0 },
+            target_pulse_us: 1700,
         }]);
 
         assert_eq!(schedule, None);
+    }
+
+    #[test]
+    fn multi_alarm_event_reports_fired_alarm_target_pulse() {
+        let policy = LocalTimePolicy::FixedOffset { minutes: 0 };
+        let mut schedule = super::MultiAlarmSchedule::new([
+            AlarmConfig {
+                hour: 6,
+                minute: 0,
+                local_time_policy: policy,
+                target_pulse_us: 1700,
+            },
+            AlarmConfig {
+                hour: 7,
+                minute: 30,
+                local_time_policy: policy,
+                target_pulse_us: 1300,
+            },
+        ])
+        .unwrap();
+
+        let first_event = schedule
+            .handle_alarm_event(DateTime::new(2026, 5, 10, 6, 0, 0).unwrap())
+            .unwrap();
+        assert_eq!(first_event.fired_target_pulse_us, [Some(1700), None]);
+
+        let event = schedule
+            .handle_alarm_event(DateTime::new(2026, 5, 10, 7, 30, 0).unwrap())
+            .unwrap();
+
+        assert_eq!(event.fired_target_pulse_us, [None, Some(1300)]);
     }
 
     #[test]
