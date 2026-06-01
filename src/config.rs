@@ -58,13 +58,21 @@ pub struct NtpConfig {
     pub retry_interval_secs: u64,
 }
 
-pub const CONFIG: FirmwareConfig<1> = FirmwareConfig {
-    alarms: [AlarmConfig {
-        hour: 6,
-        minute: 0,
-        local_time_policy: LocalTimePolicy::EuropeBerlin,
-        target_pulse_us: 1700,
-    }],
+pub const CONFIG: FirmwareConfig<2> = FirmwareConfig {
+    alarms: [
+        AlarmConfig {
+            hour: 6,
+            minute: 0,
+            local_time_policy: LocalTimePolicy::EuropeBerlin,
+            target_pulse_us: 1700,
+        },
+        AlarmConfig {
+            hour: 7,
+            minute: 30,
+            local_time_policy: LocalTimePolicy::EuropeBerlin,
+            target_pulse_us: 1300,
+        },
+    ],
     rtc: RtcConfig {
         debug_status_log_interval_secs: 1,
         release_status_log_interval_secs: 30,
@@ -103,7 +111,7 @@ mod tests {
 
     use super::{CONFIG, CredentialsSource, FirmwareConfig};
 
-    fn config() -> FirmwareConfig<1> {
+    fn config() -> FirmwareConfig<2> {
         CONFIG
     }
 
@@ -140,6 +148,18 @@ mod tests {
             );
             assert!(u32::from(alarm.target_pulse_us) < PWM_PERIOD_US);
         }
+    }
+
+    #[test]
+    fn second_alarm_target_is_symmetric_opposite_first_alarm_around_neutral() {
+        let config = config();
+        let first_target = config.alarms[0].target_pulse_us;
+        let second_target = config.alarms[1].target_pulse_us;
+        let neutral = config.servo.neutral_pulse_us;
+
+        assert_eq!(config.alarms[1].hour, 7);
+        assert_eq!(config.alarms[1].minute, 30);
+        assert_eq!(first_target - neutral, neutral - second_target);
     }
 
     #[test]
