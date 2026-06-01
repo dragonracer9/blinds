@@ -1,10 +1,91 @@
 use crate::clock::{AlarmDecision, DailyAlarm, DateTime};
+use crate::config::AlarmConfig;
 use crate::timezone::{LocalTimePolicy, local_from_utc, next_alarm_utc_for_policy};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AlarmEvent {
     pub decision: AlarmDecision,
     pub next_alarm_utc: DateTime,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MultiAlarmEvent {
+    pub fired_count: usize,
+    pub next_alarm_utc: DateTime,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScheduledDailyAlarm {
+    config: AlarmConfig,
+    alarm: DailyAlarm,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MultiAlarmSchedule<const N: usize> {
+    alarms: [ScheduledDailyAlarm; N],
+}
+
+impl<const N: usize> MultiAlarmSchedule<N> {
+    pub fn new(configs: [AlarmConfig; N]) -> Option<Self> {
+        for config in configs {
+            DailyAlarm::new(config.hour, config.minute, config.local_time_policy)?;
+        }
+
+        Some(Self {
+            alarms: configs.map(|config| ScheduledDailyAlarm {
+                config,
+                alarm: DailyAlarm::new(config.hour, config.minute, config.local_time_policy)
+                    .unwrap(),
+            }),
+        })
+    }
+
+    pub fn next_alarm_utc(&self, utc_now: DateTime) -> Option<DateTime> {
+        self.alarms
+            .iter()
+            .filter_map(|alarm| {
+                next_alarm_utc_for_policy(
+                    utc_now,
+                    alarm.config.hour,
+                    alarm.config.minute,
+                    alarm.config.local_time_policy,
+                )
+            })
+            .min()
+    }
+
+    pub fn handle_alarm_event(&mut self, utc_now: DateTime) -> Option<MultiAlarmEvent> {
+        let mut fired_count = 0;
+
+        for alarm in self.alarms.iter_mut() {
+            if should_actuate(alarm.alarm.check(utc_now)?) {
+                fired_count += 1;
+            }
+        }
+
+        Some(MultiAlarmEvent {
+            fired_count,
+            next_alarm_utc: self.next_alarm_utc(utc_now)?,
+        })
+    }
+
+    pub fn should_check_after_ntp_correction(
+        &self,
+        previous_utc: DateTime,
+        corrected_utc: DateTime,
+    ) -> Option<bool> {
+        let mut should_check = false;
+
+        for alarm in self.alarms {
+            should_check |= should_check_alarm_after_ntp_correction(
+                previous_utc,
+                corrected_utc,
+                alarm.config.local_time_policy,
+            )?;
+        }
+
+        Some(should_check)
+    }
 }
 
 pub fn handle_alarm_event(
@@ -41,6 +122,7 @@ pub fn should_check_alarm_after_ntp_correction(
 #[cfg(test)]
 mod tests {
     use crate::clock::{AlarmDecision, DailyAlarm, DateTime};
+    use crate::config::AlarmConfig;
     use crate::timezone::LocalTimePolicy;
 
     #[test]
@@ -74,6 +156,58 @@ mod tests {
             repeated.next_alarm_utc,
             DateTime::new(2026, 5, 11, 6, 0, 0).unwrap()
         );
+    }
+
+    #[test]
+    fn multi_alarm_schedule_fires_due_alarm_then_schedules_next_alarm() {
+        let policy = LocalTimePolicy::FixedOffset { minutes: 0 };
+        let mut schedule = super::MultiAlarmSchedule::new([
+            AlarmConfig {
+                hour: 6,
+                minute: 0,
+                local_time_policy: policy,
+            },
+            AlarmConfig {
+                hour: 18,
+                minute: 0,
+                local_time_policy: policy,
+            },
+        ])
+        .unwrap();
+
+        let before_first = DateTime::new(2026, 5, 10, 5, 0, 0).unwrap();
+        assert_eq!(
+            schedule.next_alarm_utc(before_first),
+            Some(DateTime::new(2026, 5, 10, 6, 0, 0).unwrap())
+        );
+
+        let first_fire = DateTime::new(2026, 5, 10, 6, 0, 0).unwrap();
+        assert_eq!(
+            schedule.handle_alarm_event(first_fire),
+            Some(super::MultiAlarmEvent {
+                fired_count: 1,
+                next_alarm_utc: DateTime::new(2026, 5, 10, 18, 0, 0).unwrap(),
+            })
+        );
+
+        assert_eq!(
+            schedule.handle_alarm_event(first_fire),
+            Some(super::MultiAlarmEvent {
+                fired_count: 0,
+                next_alarm_utc: DateTime::new(2026, 5, 10, 18, 0, 0).unwrap(),
+            })
+        );
+    }
+
+    #[test]
+    fn multi_alarm_schedule_rejects_invalid_alarm_config() {
+        let schedule = super::MultiAlarmSchedule::new([AlarmConfig {
+            hour: 24,
+            minute: 0,
+            local_time_policy: LocalTimePolicy::FixedOffset { minutes: 0 },
+        }]);
+
+        assert_eq!(schedule, None);
     }
 
     #[test]

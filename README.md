@@ -2,7 +2,7 @@
 
 Embedded Rust firmware for a Raspberry Pi Pico WH that opens blinds once per day with a servo.
 
-The firmware keeps UTC time in the RP2040 RTC, syncs time over Wi-Fi/NTP, schedules a 06:00 Europe/Berlin local alarm, and optionally moves a servo on GPIO16 when the software alarm decision fires.
+The firmware keeps UTC time in the RP2040 RTC, syncs time over Wi-Fi/NTP, schedules the next configured local alarm, and optionally moves a servo on GPIO16 when a software alarm decision fires.
 
 ## Hardware
 
@@ -84,15 +84,16 @@ Without `BLINDS_ALLOW_ALARM_SERVO_TEST_FIRE=1`, builds with `alarm-servo-test-fi
 ## Local Operating Notes
 
 - The RTC stores UTC.
-- The alarm is configured for 06:00 Europe/Berlin local time, including daylight-saving transitions.
-- The software alarm guard fires at most once per local day while firmware state is retained.
+- Alarms are configured in `src/config.rs`. The default configuration has one 06:00 Europe/Berlin local alarm, including daylight-saving transitions.
+- The RTC hardware is programmed for the earliest pending configured alarm; after it fires, firmware checks all configured alarm instances and schedules the next earliest one.
+- Each software alarm guard fires at most once per local day while firmware state is retained.
 - The servo is treated as a button pusher: with `alarm-servo`, it does a small boot preflight around neutral, releases the signal low between active windows, and moves once per alarm fire.
 - The onboard LED double-blinks after Wi-Fi/DHCP connects and triple-blinks after each successful NTP sync.
 - Wi-Fi/NTP corrects RTC drift periodically. If networking is unavailable, the RTC alarm loop still runs from the last known RTC time.
 
 ## Known Caveats
 
-- `last_fired_local_day` is RAM-only. If the device reboots after the alarm has already fired, it can fire again on the same local day.
+- Each alarm's `last_fired_local_day` is RAM-only. If the device reboots after an alarm has already fired, it can fire again on the same local day.
 - The startup RTC seed is a bring-up fallback. Normal correctness depends on a successful NTP sync after boot.
 - Wi-Fi reconnect hardening after a post-boot connection drop is not implemented.
 - This project is intended for a local, physically accessible device, not unattended fleet deployment.

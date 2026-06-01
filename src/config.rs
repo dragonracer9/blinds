@@ -2,8 +2,8 @@ use crate::clock::DateTime;
 use crate::timezone::LocalTimePolicy;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FirmwareConfig {
-    pub alarm: AlarmConfig,
+pub struct FirmwareConfig<const ALARM_COUNT: usize> {
+    pub alarms: [AlarmConfig; ALARM_COUNT],
     pub rtc: RtcConfig,
     pub servo: ServoConfig,
     pub wifi: WifiConfig,
@@ -58,12 +58,12 @@ pub struct NtpConfig {
     pub retry_interval_secs: u64,
 }
 
-pub const CONFIG: FirmwareConfig = FirmwareConfig {
-    alarm: AlarmConfig {
+pub const CONFIG: FirmwareConfig<1> = FirmwareConfig {
+    alarms: [AlarmConfig {
         hour: 6,
         minute: 0,
         local_time_policy: LocalTimePolicy::EuropeBerlin,
-    },
+    }],
     rtc: RtcConfig {
         debug_status_log_interval_secs: 1,
         release_status_log_interval_secs: 30,
@@ -103,7 +103,7 @@ mod tests {
 
     use super::{CONFIG, CredentialsSource, FirmwareConfig};
 
-    fn config() -> FirmwareConfig {
+    fn config() -> FirmwareConfig<1> {
         CONFIG
     }
 
@@ -126,15 +126,15 @@ mod tests {
     }
 
     #[test]
-    fn alarm_config_is_valid() {
+    fn alarm_configs_are_valid() {
         let config = config();
 
-        assert!(config.alarm.hour < 24);
-        assert!(config.alarm.minute < 60);
-        assert_eq!(
-            config.alarm.local_time_policy,
-            LocalTimePolicy::EuropeBerlin
-        );
+        assert!(!config.alarms.is_empty());
+        for alarm in config.alarms {
+            assert!(alarm.hour < 24);
+            assert!(alarm.minute < 60);
+            assert_eq!(alarm.local_time_policy, LocalTimePolicy::EuropeBerlin);
+        }
     }
 
     #[test]

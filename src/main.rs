@@ -2,9 +2,9 @@
 #![cfg_attr(target_arch = "arm", no_main)]
 
 #[cfg(target_arch = "arm")]
-use blinds::alarm::{handle_alarm_event, should_actuate, should_check_alarm_after_ntp_correction};
+use blinds::alarm::MultiAlarmSchedule;
 #[cfg(target_arch = "arm")]
-use blinds::clock::{Clock, DailyAlarm, DateTime};
+use blinds::clock::{Clock, DateTime};
 #[cfg(target_arch = "arm")]
 use blinds::config::{CONFIG, initial_rtc_seed};
 #[cfg(target_arch = "arm")]
@@ -21,8 +21,6 @@ use blinds::servo::{
 };
 #[cfg(target_arch = "arm")]
 use blinds::time_sync;
-#[cfg(target_arch = "arm")]
-use blinds::timezone::next_alarm_utc_for_policy;
 #[cfg(target_arch = "arm")]
 use blinds::wifi::{self, WifiPeripherals};
 #[cfg(target_arch = "arm")]
@@ -51,12 +49,7 @@ async fn main(spawner: Spawner) {
         pin_29: peripherals.PIN_29,
     };
     let mut rtc = RtcClock::new(peripherals.RTC);
-    let mut alarm = DailyAlarm::new(
-        CONFIG.alarm.hour,
-        CONFIG.alarm.minute,
-        CONFIG.alarm.local_time_policy,
-    )
-    .unwrap();
+    let mut alarms = MultiAlarmSchedule::new(CONFIG.alarms).unwrap();
     let mut scheduled_alarm_utc = None;
 
     info!("blinds firmware boot");
@@ -149,12 +142,7 @@ async fn main(spawner: Spawner) {
             );
 
             if let Some(now) = rtc.now_utc() {
-                if let Some(next_alarm) = next_alarm_utc_for_policy(
-                    now,
-                    CONFIG.alarm.hour,
-                    CONFIG.alarm.minute,
-                    CONFIG.alarm.local_time_policy,
-                ) {
+                if let Some(next_alarm) = alarms.next_alarm_utc(now) {
                     match rtc.schedule_alarm_utc(next_alarm) {
                         Ok(()) => {
                             scheduled_alarm_utc = Some(next_alarm);
@@ -194,9 +182,9 @@ async fn main(spawner: Spawner) {
             Either::First(Ok(())) => {
                 #[cfg(feature = "alarm-servo")]
                 let processed =
-                    process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                    process_rtc_alarm_event(&mut rtc, &mut alarms, &mut alarm_servo).await;
                 #[cfg(not(feature = "alarm-servo"))]
-                let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+                let processed = process_rtc_alarm_event(&mut rtc, &mut alarms).await;
 
                 if let Some(next_alarm) = processed {
                     scheduled_alarm_utc = Some(next_alarm);
@@ -223,9 +211,9 @@ async fn main(spawner: Spawner) {
                 if rtc_alarm::try_take() {
                     #[cfg(feature = "alarm-servo")]
                     let processed =
-                        process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                        process_rtc_alarm_event(&mut rtc, &mut alarms, &mut alarm_servo).await;
                     #[cfg(not(feature = "alarm-servo"))]
-                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarms).await;
 
                     if let Some(next_alarm) = processed {
                         scheduled_alarm_utc = Some(next_alarm);
@@ -236,9 +224,9 @@ async fn main(spawner: Spawner) {
                 if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
                     #[cfg(feature = "alarm-servo")]
                     let processed =
-                        process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                        process_rtc_alarm_event(&mut rtc, &mut alarms, &mut alarm_servo).await;
                     #[cfg(not(feature = "alarm-servo"))]
-                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarms).await;
 
                     if let Some(next_alarm) = processed {
                         scheduled_alarm_utc = Some(next_alarm);
@@ -251,9 +239,9 @@ async fn main(spawner: Spawner) {
                 if rtc_alarm_is_due_now(&rtc, scheduled_alarm_utc) {
                     #[cfg(feature = "alarm-servo")]
                     let processed =
-                        process_rtc_alarm_event(&mut rtc, &mut alarm, &mut alarm_servo).await;
+                        process_rtc_alarm_event(&mut rtc, &mut alarms, &mut alarm_servo).await;
                     #[cfg(not(feature = "alarm-servo"))]
-                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarm).await;
+                    let processed = process_rtc_alarm_event(&mut rtc, &mut alarms).await;
 
                     if let Some(next_alarm) = processed {
                         scheduled_alarm_utc = Some(next_alarm);
@@ -266,20 +254,11 @@ async fn main(spawner: Spawner) {
                 let should_check_alarm = rtc
                     .now_utc()
                     .and_then(|previous_utc| {
-                        should_check_alarm_after_ntp_correction(
-                            previous_utc,
-                            utc,
-                            CONFIG.alarm.local_time_policy,
-                        )
+                        alarms.should_check_after_ntp_correction(previous_utc, utc)
                     })
                     .unwrap_or(false);
 
-                let Some(next_alarm) = next_alarm_utc_for_policy(
-                    utc,
-                    CONFIG.alarm.hour,
-                    CONFIG.alarm.minute,
-                    CONFIG.alarm.local_time_policy,
-                ) else {
+                let Some(next_alarm) = alarms.next_alarm_utc(utc) else {
                     error!("rtc next alarm calculation failed");
                     rtc_alarm::enable();
                     continue;
@@ -303,15 +282,16 @@ async fn main(spawner: Spawner) {
                                 rtc_alarm::reset();
 
                                 if should_check_alarm {
-                                    let Some(decision) = alarm.check(utc) else {
+                                    let Some(event) = alarms.handle_alarm_event(utc) else {
                                         error!("alarm check failed after ntp correction");
                                         rtc_alarm::enable();
                                         continue;
                                     };
 
-                                    if should_actuate(decision) {
+                                    if event.fired_count > 0 {
                                         info!(
-                                            "alarm fired after ntp correction utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                            "alarm fired after ntp correction count={=usize} utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                                            event.fired_count,
                                             utc.date.year,
                                             utc.date.month,
                                             utc.date.day,
@@ -368,9 +348,9 @@ async fn main(spawner: Spawner) {
 }
 
 #[cfg(target_arch = "arm")]
-async fn process_rtc_alarm_event(
+async fn process_rtc_alarm_event<const N: usize>(
     rtc: &mut RtcClock<'_>,
-    alarm: &mut DailyAlarm,
+    alarms: &mut MultiAlarmSchedule<N>,
     #[cfg(feature = "alarm-servo")] servo: &mut Servo<'_>,
 ) -> Option<DateTime> {
     info!("rtc alarm irq");
@@ -378,17 +358,12 @@ async fn process_rtc_alarm_event(
     rtc.clear_interrupt();
 
     if let Some(now) = rtc.now_utc() {
-        match handle_alarm_event(
-            alarm,
-            now,
-            CONFIG.alarm.hour,
-            CONFIG.alarm.minute,
-            CONFIG.alarm.local_time_policy,
-        ) {
+        match alarms.handle_alarm_event(now) {
             Some(event) => {
-                if should_actuate(event.decision) {
+                if event.fired_count > 0 {
                     info!(
-                        "alarm fired utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                        "alarm fired count={=usize} utc={=u16}-{=u8}-{=u8} {=u8}:{=u8}:{=u8}",
+                        event.fired_count,
                         now.date.year,
                         now.date.month,
                         now.date.day,
