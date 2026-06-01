@@ -58,7 +58,7 @@ pub struct NtpConfig {
     pub retry_interval_secs: u64,
 }
 
-pub const CONFIG: FirmwareConfig<2> = FirmwareConfig {
+pub const CONFIG: FirmwareConfig<4> = FirmwareConfig {
     alarms: [
         AlarmConfig {
             hour: 6,
@@ -69,6 +69,18 @@ pub const CONFIG: FirmwareConfig<2> = FirmwareConfig {
         AlarmConfig {
             hour: 7,
             minute: 30,
+            local_time_policy: LocalTimePolicy::EuropeBerlin,
+            target_pulse_us: 1300,
+        },
+        AlarmConfig {
+            hour: 18,
+            minute: 0,
+            local_time_policy: LocalTimePolicy::EuropeBerlin,
+            target_pulse_us: 1700,
+        },
+        AlarmConfig {
+            hour: 22,
+            minute: 0,
             local_time_policy: LocalTimePolicy::EuropeBerlin,
             target_pulse_us: 1300,
         },
@@ -111,7 +123,7 @@ mod tests {
 
     use super::{CONFIG, CredentialsSource, FirmwareConfig};
 
-    fn config() -> FirmwareConfig<2> {
+    fn config() -> FirmwareConfig<4> {
         CONFIG
     }
 
@@ -160,6 +172,22 @@ mod tests {
         assert_eq!(config.alarms[1].hour, 7);
         assert_eq!(config.alarms[1].minute, 30);
         assert_eq!(first_target - neutral, neutral - second_target);
+    }
+
+    #[test]
+    fn evening_alarms_match_morning_direction_groups() {
+        let config = config();
+
+        assert_eq!((config.alarms[2].hour, config.alarms[2].minute), (18, 0));
+        assert_eq!(
+            config.alarms[2].target_pulse_us,
+            config.alarms[0].target_pulse_us
+        );
+        assert_eq!((config.alarms[3].hour, config.alarms[3].minute), (22, 0));
+        assert_eq!(
+            config.alarms[3].target_pulse_us,
+            config.alarms[1].target_pulse_us
+        );
     }
 
     #[test]
